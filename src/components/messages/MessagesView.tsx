@@ -24,9 +24,13 @@ import {
   X,
   Moon,
   Database,
+  Send,
+  Radio,
 } from 'lucide-react';
 import {
   CHAT_MAX_NOTE_LENGTH,
+  CHAT_REPLY_MAX_LENGTH,
+  MAX_LIVE_CHAT_REPLIES,
   DEFAULT_MAX_CHATS_STORED,
   DEFAULT_CHAT_RETENTION_DAYS,
 } from '../../services/firebaseDb';
@@ -48,6 +52,10 @@ export const MessagesView: React.FC = () => {
     updateQuoteRequestStatus,
     deleteQuoteRequest,
     toggleWebsiteMessagesEnabled,
+    toggleAppOnlineForChat,
+    isAppOnlineForChat,
+    sendLiveChatReply,
+    endLiveChatSession,
     blockQuoteSender,
     unblockQuoteSender,
     updateChatStorageSettings,
@@ -63,6 +71,11 @@ export const MessagesView: React.FC = () => {
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(6);
   const [selectedItemsPage, setSelectedItemsPage] = useState(1);
+  const [replyPage, setReplyPage] = useState(1);
+  const [replyText, setReplyText] = useState('');
+  const [isSendingReply, setIsSendingReply] = useState(false);
+  const [replyError, setReplyError] = useState<string | null>(null);
+  const [isThreadModalOpen, setIsThreadModalOpen] = useState(false);
 
   const [deleteTarget, setDeleteTarget] = useState<QuoteRequest | null>(null);
   const [blockTarget, setBlockTarget] = useState<QuoteRequest | null>(null);
@@ -191,6 +204,53 @@ export const MessagesView: React.FC = () => {
     quoteRequests.find((q) => q.id === selectedMessageId) || null;
   const selectedIsChat = selectedRequest ? isChatInquiry(selectedRequest) : false;
   const selectedIsAfterHours = selectedRequest ? isAfterHoursChat(selectedRequest) : false;
+  const selectedReplies = selectedRequest?.chatReplies || [];
+  const selectedVisitorOnline = Boolean(selectedRequest?.visitorOnline);
+  const selectedChatClosed = Boolean(selectedRequest?.chatClosed);
+  const canReplyLive = Boolean(
+    selectedIsChat &&
+      selectedVisitorOnline &&
+      isAppOnlineForChat &&
+      !selectedChatClosed &&
+      selectedReplies.length < MAX_LIVE_CHAT_REPLIES
+  );
+
+  const REPLIES_PER_PAGE = 2;
+  const totalReplyPages = Math.max(1, Math.ceil(selectedReplies.length / REPLIES_PER_PAGE));
+  const safeReplyPage = Math.min(replyPage, totalReplyPages);
+  const visibleReplies = selectedReplies.slice(
+    (safeReplyPage - 1) * REPLIES_PER_PAGE,
+    safeReplyPage * REPLIES_PER_PAGE
+  );
+
+  useEffect(() => {
+    setReplyPage(Math.max(1, Math.ceil((selectedRequest?.chatReplies?.length || 0) / REPLIES_PER_PAGE)));
+  }, [selectedRequest?.id, selectedRequest?.chatReplies?.length]);
+
+  useEffect(() => {
+    setReplyText('');
+    setReplyError(null);
+  }, [selectedMessageId]);
+
+  const handleSendReply = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedRequest || !canReplyLive || isSendingReply) return;
+    const clean = replyText.trim();
+    if (!clean) return;
+    setIsSendingReply(true);
+    setReplyError(null);
+    const ok = await sendLiveChatReply(selectedRequest.id, clean);
+    setIsSendingReply(false);
+    if (ok) {
+      setReplyText('');
+    } else {
+      setReplyError(
+        isPt
+          ? 'Não foi possível enviar. Verifique se ambos estão online e dentro do limite.'
+          : 'Could not send reply. Ensure both users are online and within quota.'
+      );
+    }
+  };
 
   const blockedCount =
     quoteSettings.blockedEmails.length + quoteSettings.blockedPhones.length;
@@ -219,7 +279,7 @@ export const MessagesView: React.FC = () => {
   );
 
   // Paginate requested items inside detail view so long lists never trigger scrollbars
-  const ITEMS_PER_DETAIL_PAGE = selectedIsChat ? 3 : 4;
+  const ITEMS_PER_DETAIL_PAGE = selectedIsChat ? 2 : 4;
   const selectedItemsTotal = selectedRequest?.selectedItems.length || 0;
   const selectedItemsTotalPages = Math.max(
     1,
@@ -321,6 +381,35 @@ export const MessagesView: React.FC = () => {
                 );
               })}
             </div>
+
+            {/* Live App Presence Toggle (Event-Triggered, Zero Timers) */}
+            {quoteSettings.enabled && (
+              <button
+                type="button"
+                onClick={toggleAppOnlineForChat}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  isAppOnlineForChat
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                    : 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200'
+                }`}
+                title={
+                  isPt
+                    ? 'Alternar estado online para respostas ao vivo no chat'
+                    : 'Toggle your online status for live website chat replies'
+                }
+              >
+                <Radio className={`w-3.5 h-3.5 shrink-0 ${isAppOnlineForChat ? 'text-emerald-600' : 'text-slate-400'}`} />
+                <span>
+                  {isAppOnlineForChat
+                    ? isPt
+                      ? 'Chat: Online'
+                      : 'Live: Online'
+                    : isPt
+                    ? 'Chat: Offline'
+                    : 'Live: Offline'}
+                </span>
+              </button>
+            )}
 
             {/* Website Intake Toggle */}
             <button
@@ -514,14 +603,25 @@ export const MessagesView: React.FC = () => {
                           <>
                             <span
                               className={`font-semibold ${
-                                isAfterHours ? 'text-amber-700' : 'text-indigo-700'
+                                req.visitorOnline && !req.chatClosed
+                                  ? 'text-emerald-700'
+                                  : isAfterHours
+                                  ? 'text-amber-700'
+                                  : 'text-indigo-700'
                               }`}
                             >
-                              {isAfterHours
+                              {req.visitorOnline && !req.chatClosed
+                                ? isPt
+                                  ? 'Chat · Online'
+                                  : 'Chat · Online'
+                                : isAfterHours
                                 ? isPt
                                   ? 'Chat (Fora de Hora)'
                                   : 'Chat (After-hours)'
                                 : 'Chat'}
+                              {req.chatReplies && req.chatReplies.length > 0
+                                ? ` (${req.chatReplies.length}/${MAX_LIVE_CHAT_REPLIES})`
+                                : ''}
                             </span>
                             <span aria-hidden="true"> · </span>
                             <span>{req.notes?.trim() || req.referenceId}</span>
@@ -632,6 +732,38 @@ export const MessagesView: React.FC = () => {
                           <span aria-hidden="true">·</span>
                           <span className="uppercase font-medium text-slate-600">
                             {selectedRequest.language}
+                          </span>
+                        </>
+                      )}
+                      {selectedIsChat && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span
+                            className={`font-semibold ${
+                              selectedChatClosed
+                                ? 'text-slate-500'
+                                : selectedVisitorOnline && isAppOnlineForChat
+                                ? 'text-emerald-700'
+                                : selectedVisitorOnline
+                                ? 'text-amber-700'
+                                : 'text-slate-500'
+                            }`}
+                          >
+                            {selectedChatClosed
+                              ? isPt
+                                ? 'Sessão Terminada'
+                                : 'Chat Ended'
+                              : selectedVisitorOnline && isAppOnlineForChat
+                              ? isPt
+                                ? 'Ambos Online (Ao Vivo)'
+                                : 'Both Online (Live)'
+                              : selectedVisitorOnline
+                              ? isPt
+                                ? 'Visitante Online · Você está Offline'
+                                : 'Visitor Online · You are Offline'
+                              : isPt
+                              ? 'Visitante Offline'
+                              : 'Visitor Offline'}
                           </span>
                         </>
                       )}
@@ -765,10 +897,10 @@ export const MessagesView: React.FC = () => {
 
                 {/* For Chat Inquiries: Notes is the Primary Message Body */}
                 {selectedIsChat && selectedRequest.notes?.trim() && (
-                  <div className="pb-2.5 border-b border-slate-100 shrink-0">
+                  <div className="pb-2 border-b border-slate-100 shrink-0">
                     <div className="flex items-center justify-between gap-2 mb-1">
                       <span className="text-[11px] font-semibold text-slate-500">
-                        {isPt ? 'Mensagem do Visitante' : 'Visitor Chat Message'}
+                        {isPt ? 'Mensagem Inicial do Visitante' : 'Initial Visitor Message'}
                       </span>
                       <div className="flex items-center gap-2">
                         <span
@@ -780,7 +912,7 @@ export const MessagesView: React.FC = () => {
                         >
                           {selectedRequest.notes.trim().length}/{CHAT_MAX_NOTE_LENGTH}
                         </span>
-                        {selectedRequest.notes.length > 200 && (
+                        {selectedRequest.notes.length > 160 && (
                           <button
                             type="button"
                             onClick={() => setFullNotesModalText(selectedRequest.notes || '')}
@@ -791,16 +923,20 @@ export const MessagesView: React.FC = () => {
                         )}
                       </div>
                     </div>
-                    <p className="text-xs sm:text-[13px] text-slate-900 bg-slate-50 border border-slate-200/80 rounded-lg px-3 py-2.5 line-clamp-4 leading-relaxed">
+                    <p
+                      className={`text-xs text-slate-900 bg-slate-50 border border-slate-200/80 rounded-lg px-3 py-2 leading-relaxed ${
+                        selectedReplies.length > 0 ? 'line-clamp-2' : 'line-clamp-4'
+                      }`}
+                    >
                       {selectedRequest.notes}
                     </p>
                   </div>
                 )}
 
-                {/* Selected Items (Hidden completely if empty on chat, paginated if > limit) */}
+                {/* Selected Items (Compact, Paginated) */}
                 {selectedItemsTotal > 0 && (
-                  <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-                    <div className="flex items-center justify-between gap-2 mb-1.5 shrink-0">
+                  <div className="shrink-0 flex flex-col overflow-hidden">
+                    <div className="flex items-center justify-between gap-2 mb-1 shrink-0">
                       <span className="text-[11px] font-semibold text-slate-500">
                         {selectedIsChat
                           ? isPt
@@ -842,7 +978,7 @@ export const MessagesView: React.FC = () => {
                       {visibleSelectedItems.map((item, idx) => (
                         <li
                           key={`${selectedRequest.id}-item-${safeItemsPage}-${idx}`}
-                          className="py-1.5 text-xs text-slate-800 font-medium truncate"
+                          className="py-1 text-xs text-slate-800 font-medium truncate"
                           title={item}
                         >
                           {item}
@@ -872,6 +1008,184 @@ export const MessagesView: React.FC = () => {
                     <p className="text-xs text-slate-800 line-clamp-3 leading-relaxed">
                       {selectedRequest.notes}
                     </p>
+                  </div>
+                )}
+
+                {/* Trigger-Based Dual-Online Live Chat Thread + Reply Bar */}
+                {selectedIsChat && (
+                  <div className="flex-1 min-h-0 flex flex-col justify-between gap-2 pt-1 overflow-hidden">
+                    <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                      <div className="flex items-center justify-between gap-2 mb-1 shrink-0">
+                        <span className="text-[11px] font-semibold text-slate-500 tabular-nums">
+                          {isPt ? 'Respostas ao Vivo' : 'Live Replies'} ({selectedReplies.length}/
+                          {MAX_LIVE_CHAT_REPLIES})
+                        </span>
+
+                        <div className="flex items-center gap-1.5">
+                          {selectedReplies.length > REPLIES_PER_PAGE && (
+                            <div className="flex items-center gap-1 text-[10px] text-slate-500 tabular-nums">
+                              <span>
+                                {safeReplyPage}/{totalReplyPages}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={safeReplyPage <= 1}
+                                onClick={() => setReplyPage((p) => Math.max(1, p - 1))}
+                                className="p-0.5 rounded border border-slate-200 bg-white disabled:opacity-40 cursor-pointer"
+                              >
+                                <ChevronLeft className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={safeReplyPage >= totalReplyPages}
+                                onClick={() =>
+                                  setReplyPage((p) => Math.min(totalReplyPages, p + 1))
+                                }
+                                className="p-0.5 rounded border border-slate-200 bg-white disabled:opacity-40 cursor-pointer"
+                              >
+                                <ChevronRight className="w-3 h-3" />
+                              </button>
+                            </div>
+                          )}
+
+                          {selectedReplies.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setIsThreadModalOpen(true)}
+                              className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 cursor-pointer whitespace-nowrap"
+                            >
+                              {isPt ? 'Ver histórico' : 'View thread'}
+                            </button>
+                          )}
+
+                          {selectedVisitorOnline && !selectedChatClosed && (
+                            <button
+                              type="button"
+                              onClick={() => endLiveChatSession(selectedRequest.id)}
+                              className="text-[11px] font-semibold text-rose-600 hover:text-rose-800 cursor-pointer whitespace-nowrap"
+                            >
+                              {isPt ? 'Terminar' : 'End chat'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {selectedReplies.length === 0 ? (
+                        <div className="flex-1 min-h-0 flex items-center justify-center rounded-lg border border-dashed border-slate-200 bg-slate-50/60 px-3 py-2 text-[11px] text-slate-500 text-center">
+                          {canReplyLive
+                            ? isPt
+                              ? 'Visitante online agora — envie uma resposta curta abaixo.'
+                              : 'Visitor is online now — send a concise reply below.'
+                            : selectedChatClosed
+                            ? isPt
+                              ? 'Esta conversa ao vivo foi encerrada.'
+                              : 'This live chat session has ended.'
+                            : isPt
+                            ? 'Respostas ao vivo ficam ativas quando ambos estiverem online.'
+                            : 'Live replies unlock only when both visitor and app user are online.'}
+                        </div>
+                      ) : (
+                        <div className="space-y-1.5 overflow-hidden">
+                          {visibleReplies.map((reply, idx) => {
+                            const isStaff = reply.sender === 'staff';
+                            return (
+                              <div
+                                key={`${selectedRequest.id}-reply-${safeReplyPage}-${idx}`}
+                                className={`px-2.5 py-1.5 rounded-lg border text-xs ${
+                                  isStaff
+                                    ? 'bg-indigo-50/70 border-indigo-200/80 text-slate-900'
+                                    : 'bg-slate-50 border-slate-200/80 text-slate-800'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-2 text-[10px] mb-0.5">
+                                  <span
+                                    className={`font-bold ${
+                                      isStaff ? 'text-indigo-700' : 'text-slate-600'
+                                    }`}
+                                  >
+                                    {isStaff
+                                      ? isPt
+                                        ? 'Equipa'
+                                        : 'You (Staff)'
+                                      : selectedRequest.fullName || (isPt ? 'Visitante' : 'Visitor')}
+                                  </span>
+                                  <span className="font-mono text-slate-400 tabular-nums">
+                                    {new Date(reply.createdAt).toLocaleTimeString([], {
+                                      hour: '2-digit',
+                                      minute: '2-digit',
+                                    })}
+                                  </span>
+                                </div>
+                                <p className="line-clamp-2 leading-snug">{reply.text}</p>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Live Reply Composer (Active ONLY when BOTH are online & under 8-reply quota) */}
+                    <div className="pt-1.5 border-t border-slate-100 shrink-0">
+                      {replyError && (
+                        <p className="text-[11px] text-rose-600 font-medium mb-1">{replyError}</p>
+                      )}
+                      {canReplyLive ? (
+                        <form onSubmit={handleSendReply} className="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            maxLength={CHAT_REPLY_MAX_LENGTH}
+                            value={replyText}
+                            onChange={(e) => setReplyText(e.target.value)}
+                            placeholder={
+                              isPt
+                                ? 'Escreva uma resposta curta (máx. 280)...'
+                                : 'Write a concise live reply (max 280 chars)...'
+                            }
+                            className="flex-1 min-w-0 px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+                          />
+                          <span className="text-[10px] font-mono tabular-nums text-slate-400 shrink-0 hidden sm:inline">
+                            {replyText.length}/{CHAT_REPLY_MAX_LENGTH}
+                          </span>
+                          <button
+                            type="submit"
+                            disabled={!replyText.trim() || isSendingReply}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-45 rounded-lg cursor-pointer disabled:cursor-not-allowed shrink-0"
+                          >
+                            <Send className="w-3.5 h-3.5" />
+                            <span>{isPt ? 'Enviar' : 'Send'}</span>
+                          </button>
+                        </form>
+                      ) : (
+                        <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200/80 text-[11px] text-slate-600">
+                          <span className="truncate">
+                            {selectedReplies.length >= MAX_LIVE_CHAT_REPLIES
+                              ? isPt
+                                ? `Limite de ${MAX_LIVE_CHAT_REPLIES}/${MAX_LIVE_CHAT_REPLIES} respostas atingido para poupar quota.`
+                                : `Reply limit reached (${MAX_LIVE_CHAT_REPLIES}/${MAX_LIVE_CHAT_REPLIES}) to save Firebase quota.`
+                              : selectedChatClosed
+                              ? isPt
+                                ? 'Sessão encerrada — responda por email ou telefone.'
+                                : 'Chat ended — contact visitor via email or phone.'
+                              : !selectedVisitorOnline
+                              ? isPt
+                                ? 'Visitante offline — resposta ao vivo requer ambos online.'
+                                : 'Visitor offline — live reply requires both visitor & app user online.'
+                              : isPt
+                              ? 'Está offline para chat — ative "Chat: Online" acima.'
+                              : 'You are offline for live chat — switch "Live: Online" above to reply.'}
+                          </span>
+                          {selectedVisitorOnline && !isAppOnlineForChat && !selectedChatClosed && quoteSettings.enabled && (
+                            <button
+                              type="button"
+                              onClick={toggleAppOnlineForChat}
+                              className="text-[11px] font-bold text-indigo-600 hover:text-indigo-800 shrink-0 cursor-pointer"
+                            >
+                              {isPt ? 'Ficar Online' : 'Go Online'}
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
                   </div>
                 )}
               </div>
@@ -1239,6 +1553,61 @@ export const MessagesView: React.FC = () => {
                   {isPt ? 'Compactar Agora' : 'Trim Now'}
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Full Live Thread Modal */}
+      {isThreadModalOpen && selectedRequest && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="fixed inset-0" onClick={() => setIsThreadModalOpen(false)} />
+          <div className="relative bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-md p-4 z-10">
+            <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+              <h3 className="text-sm font-bold text-slate-900">
+                {isPt ? 'Histórico do Chat' : 'Live Chat Thread'} ({selectedReplies.length}/
+                {MAX_LIVE_CHAT_REPLIES})
+              </h3>
+              <button
+                type="button"
+                onClick={() => setIsThreadModalOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="mt-3 space-y-2 text-xs">
+              {selectedRequest.notes && (
+                <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
+                  <div className="text-[10px] font-bold text-slate-500 mb-0.5">
+                    {selectedRequest.fullName}
+                  </div>
+                  <p className="text-slate-800 leading-relaxed">{selectedRequest.notes}</p>
+                </div>
+              )}
+              {selectedReplies.map((reply, idx) => (
+                <div
+                  key={`modal-reply-${idx}`}
+                  className={`p-2 rounded-lg border ${
+                    reply.sender === 'staff'
+                      ? 'bg-indigo-50 border-indigo-200'
+                      : 'bg-slate-50 border-slate-200'
+                  }`}
+                >
+                  <div className="flex items-center justify-between text-[10px] mb-0.5">
+                    <span className="font-bold text-slate-700">
+                      {reply.sender === 'staff' ? (isPt ? 'Equipa' : 'Staff') : selectedRequest.fullName}
+                    </span>
+                    <span className="font-mono text-slate-400">
+                      {new Date(reply.createdAt).toLocaleTimeString([], {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </span>
+                  </div>
+                  <p className="text-slate-800 leading-snug">{reply.text}</p>
+                </div>
+              ))}
             </div>
           </div>
         </div>

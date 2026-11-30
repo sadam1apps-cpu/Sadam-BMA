@@ -78,8 +78,11 @@ import {
   updateQuoteRequestStatusInFirestore,
   deleteQuoteRequestFromFirestore,
   deleteQuoteRequestsBatchFromFirestore,
+  sendLiveChatReplyInFirestore,
+  closeLiveChatSessionInFirestore,
   DEFAULT_MAX_CHATS_STORED,
   DEFAULT_CHAT_RETENTION_DAYS,
+  MAX_LIVE_CHAT_REPLIES,
   seedInitialFirestoreData,
   COLLECTIONS,
 } from '../services/firebaseDb';
@@ -213,6 +216,10 @@ interface BusinessContextType {
   updateQuoteRequestStatus: (id: string, status: QuoteRequestStatus) => void;
   deleteQuoteRequest: (id: string) => boolean;
   toggleWebsiteMessagesEnabled: () => void;
+  toggleAppOnlineForChat: () => void;
+  isAppOnlineForChat: boolean;
+  sendLiveChatReply: (requestId: string, text: string) => Promise<boolean>;
+  endLiveChatSession: (requestId: string) => void;
   blockQuoteSender: (email?: string, phone?: string) => void;
   unblockQuoteSender: (type: 'email' | 'phone', value: string) => void;
   updateChatStorageSettings: (updates: {
@@ -733,9 +740,13 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     autoPruneChats: true,
     maxChatsStored: DEFAULT_MAX_CHATS_STORED,
     chatRetentionDays: DEFAULT_CHAT_RETENTION_DAYS,
+    appOnline: false,
   });
   const quoteSettingsRef = useRef<QuoteSettings>(quoteSettings);
   quoteSettingsRef.current = quoteSettings;
+  const [manualAppOffline, setManualAppOffline] = useState<boolean>(false);
+  const hasLoadedQuoteSettingsRef = useRef<boolean>(false);
+  const lastWrittenAppOnlineRef = useRef<boolean | null>(null);
   const [latestIncomingQuoteRequest, setLatestIncomingQuoteRequest] = useState<QuoteRequest | null>(null);
   const [selectedMessageId, setSelectedMessageId] = useState<string | null>(null);
   const knownQuoteRequestIdsRef = useRef<Set<string>>(new Set());
@@ -1762,6 +1773,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
       const unsubQuoteSettings = subscribeToQuoteSettings((settings) => {
         if (!isMounted) return;
+        hasLoadedQuoteSettingsRef.current = true;
         quoteSettingsRef.current = settings;
         setQuoteSettings(settings);
       });
@@ -3475,6 +3487,95 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     quoteSettings.chatRetentionDays,
   ]);
 
+  const isAppOnlineForChat = Boolean(
+    currentUser && !isScreenLocked && !manualAppOffline && quoteSettings.enabled
+  );
+
+  // Purely event-triggered presence sync (fires only when auth/lock/manual status transitions — zero timers/polling)
+  useEffect(() => {
+    if (!hasLoadedQuoteSettingsRef.current) return;
+    if (
+      Boolean(quoteSettings.appOnline) === isAppOnlineForChat &&
+      lastWrittenAppOnlineRef.current === isAppOnlineForChat
+    ) {
+      return;
+    }
+    if (lastWrittenAppOnlineRef.current === isAppOnlineForChat) return;
+
+    lastWrittenAppOnlineRef.current = isAppOnlineForChat;
+    const nextSettings: QuoteSettings = {
+      ...quoteSettingsRef.current,
+      appOnline: isAppOnlineForChat,
+      updatedAt: new Date().toISOString(),
+    };
+    quoteSettingsRef.current = nextSettings;
+    setQuoteSettings(nextSettings);
+    saveQuoteSettingsToFirestore(nextSettings).catch(console.error);
+  }, [isAppOnlineForChat, quoteSettings.appOnline]);
+
+  // Event-triggered offline marker when tab/browser closes (no timers)
+  useEffect(() => {
+    const handlePageHide = () => {
+      if (lastWrittenAppOnlineRef.current === true) {
+        lastWrittenAppOnlineRef.current = false;
+        saveQuoteSettingsToFirestore({
+          ...quoteSettingsRef.current,
+          appOnline: false,
+          updatedAt: new Date().toISOString(),
+        }).catch(() => {});
+      }
+    };
+    window.addEventListener('pagehide', handlePageHide);
+    return () => window.removeEventListener('pagehide', handlePageHide);
+  }, []);
+
+  const toggleAppOnlineForChat = () => {
+    setManualAppOffline((prev) => !prev);
+  };
+
+  const sendLiveChatReply = async (requestId: string, text: string): Promise<boolean> => {
+    const cleanText = text.trim();
+    if (!cleanText || !isAppOnlineForChat) return false;
+    const target = rawQuoteRequests.find((q) => q.id === requestId);
+    if (!target || !target.visitorOnline || target.chatClosed) return false;
+    if ((target.chatReplies?.length || 0) >= MAX_LIVE_CHAT_REPLIES) return false;
+
+    try {
+      const nextStatus: QuoteRequestStatus =
+        target.status === 'new' ? 'reviewed' : target.status;
+      const entry = await sendLiveChatReplyInFirestore(requestId, 'staff', cleanText, nextStatus);
+      if (!entry) return false;
+
+      setRawQuoteRequests((prev) =>
+        prev.map((q) =>
+          q.id === requestId
+            ? {
+                ...q,
+                status: nextStatus,
+                chatReplies: [...(q.chatReplies || []), entry].slice(0, MAX_LIVE_CHAT_REPLIES),
+              }
+            : q
+        )
+      );
+      setAlerts((prev) =>
+        prev.map((a) => (a.id === `alert-qr-${requestId}` ? { ...a, read: true } : a))
+      );
+      return true;
+    } catch (err) {
+      console.error('Failed to send live chat reply:', err);
+      return false;
+    }
+  };
+
+  const endLiveChatSession = (requestId: string) => {
+    setRawQuoteRequests((prev) =>
+      prev.map((q) =>
+        q.id === requestId ? { ...q, visitorOnline: false, chatClosed: true } : q
+      )
+    );
+    closeLiveChatSessionInFirestore(requestId).catch(console.error);
+  };
+
   const resetDemoData = () => {
     setProfile(initialBusinessProfile);
     setCurrentRole('owner');
@@ -3595,6 +3696,10 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         updateQuoteRequestStatus,
         deleteQuoteRequest,
         toggleWebsiteMessagesEnabled,
+        toggleAppOnlineForChat,
+        isAppOnlineForChat,
+        sendLiveChatReply,
+        endLiveChatSession,
         blockQuoteSender,
         unblockQuoteSender,
         updateChatStorageSettings,

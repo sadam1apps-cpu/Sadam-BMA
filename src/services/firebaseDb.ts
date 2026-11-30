@@ -14,6 +14,7 @@ import {
   deleteDoc,
   onSnapshot,
   writeBatch,
+  runTransaction,
   Unsubscribe,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase';
@@ -21,6 +22,7 @@ import { formatDateOnly } from '../utils/dateFormat';
 import {
   Account,
   BusinessProfile,
+  ChatReplyEntry,
   Customer,
   Employee,
   Expense,
@@ -613,6 +615,23 @@ export function subscribeToQuoteRequests(
             ? rawStatus
             : 'new';
 
+        const parsedReplies: ChatReplyEntry[] = Array.isArray(data.chatReplies)
+          ? data.chatReplies
+              .filter(
+                (entry: any) =>
+                  entry &&
+                  typeof entry === 'object' &&
+                  typeof entry.text === 'string' &&
+                  entry.text.trim().length > 0
+              )
+              .slice(0, MAX_LIVE_CHAT_REPLIES)
+              .map((entry: any) => ({
+                sender: entry.sender === 'visitor' ? 'visitor' : 'staff',
+                text: String(entry.text).slice(0, CHAT_REPLY_MAX_LENGTH),
+                createdAt: normalizeFirestoreTimestamp(entry.createdAt),
+              }))
+          : [];
+
         return {
           id: docSnap.id,
           referenceId: data.referenceId ? String(data.referenceId) : docSnap.id,
@@ -629,6 +648,9 @@ export function subscribeToQuoteRequests(
           language: data.language ? String(data.language) : 'en',
           status,
           source: data.source ? String(data.source) : 'stech-global-website',
+          visitorOnline: Boolean(data.visitorOnline),
+          chatClosed: Boolean(data.chatClosed),
+          chatReplies: parsedReplies,
           createdAt: normalizeFirestoreTimestamp(data.createdAt),
         };
       });
@@ -641,8 +663,71 @@ export function subscribeToQuoteRequests(
 }
 
 export const CHAT_MAX_NOTE_LENGTH = 500;
+export const CHAT_REPLY_MAX_LENGTH = 280;
+export const MAX_LIVE_CHAT_REPLIES = 8;
 export const DEFAULT_MAX_CHATS_STORED = 40;
 export const DEFAULT_CHAT_RETENTION_DAYS = 14;
+
+export async function sendLiveChatReplyInFirestore(
+  requestId: string,
+  sender: 'staff' | 'visitor',
+  text: string,
+  nextStatus?: QuoteRequestStatus
+): Promise<ChatReplyEntry | null> {
+  const path = `${COLLECTIONS.QUOTE_REQUESTS}/${requestId}`;
+  const cleanText = text.trim().slice(0, CHAT_REPLY_MAX_LENGTH);
+  if (!cleanText) return null;
+
+  try {
+    const ref = doc(db, COLLECTIONS.QUOTE_REQUESTS, requestId);
+    const createdEntry = await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists()) {
+        throw new Error('Chat session no longer exists.');
+      }
+      const data = snap.data() as Record<string, any>;
+      if (!data.visitorOnline || data.chatClosed === true) {
+        throw new Error('Live reply is unavailable because the visitor is offline or the chat ended.');
+      }
+      const existingReplies: ChatReplyEntry[] = Array.isArray(data.chatReplies)
+        ? data.chatReplies
+        : [];
+      if (existingReplies.length >= MAX_LIVE_CHAT_REPLIES) {
+        throw new Error(`Live reply quota reached (${MAX_LIVE_CHAT_REPLIES}/${MAX_LIVE_CHAT_REPLIES}).`);
+      }
+
+      const newEntry: ChatReplyEntry = {
+        sender,
+        text: cleanText,
+        createdAt: new Date().toISOString(),
+      };
+      const resolvedStatus: QuoteRequestStatus =
+        nextStatus ||
+        (data.status === 'new' ? 'reviewed' : (data.status as QuoteRequestStatus) || 'reviewed');
+
+      tx.update(ref, {
+        chatReplies: [...existingReplies, newEntry],
+        status: resolvedStatus,
+      });
+      return newEntry;
+    });
+    return createdEntry;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function closeLiveChatSessionInFirestore(requestId: string): Promise<void> {
+  const path = `${COLLECTIONS.QUOTE_REQUESTS}/${requestId}`;
+  try {
+    await updateDoc(doc(db, COLLECTIONS.QUOTE_REQUESTS, requestId), {
+      visitorOnline: false,
+      chatClosed: true,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
 
 export async function updateQuoteRequestStatusInFirestore(
   requestId: string,
@@ -710,6 +795,7 @@ export function subscribeToQuoteSettings(
             Number.isFinite(rawDays) && rawDays >= 1 && rawDays <= 90
               ? Math.round(rawDays)
               : DEFAULT_CHAT_RETENTION_DAYS,
+          appOnline: data.appOnline === true,
           updatedAt: data.updatedAt ? String(data.updatedAt) : undefined,
         });
       } else {
@@ -720,6 +806,7 @@ export function subscribeToQuoteSettings(
           autoPruneChats: true,
           maxChatsStored: DEFAULT_MAX_CHATS_STORED,
           chatRetentionDays: DEFAULT_CHAT_RETENTION_DAYS,
+          appOnline: false,
         });
       }
     },
@@ -753,6 +840,7 @@ export async function saveQuoteSettingsToFirestore(
         Number.isFinite(retentionDays) && retentionDays >= 1 && retentionDays <= 90
           ? Math.round(retentionDays)
           : DEFAULT_CHAT_RETENTION_DAYS,
+      appOnline: Boolean(settings.appOnline),
       updatedAt: new Date().toISOString(),
     });
     await setDoc(doc(db, COLLECTIONS.QUOTE_SETTINGS, 'websiteIntake'), cleaned);

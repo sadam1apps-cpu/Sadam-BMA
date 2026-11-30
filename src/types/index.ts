@@ -159,6 +159,12 @@ export interface Quotation {
 
 export type QuoteRequestStatus = 'new' | 'reviewed' | 'quoted' | 'archived';
 
+export interface ChatReplyEntry {
+  sender: 'staff' | 'visitor';
+  text: string;
+  createdAt: string;
+}
+
 export interface QuoteRequest {
   id: string;
   referenceId: string;
@@ -173,6 +179,9 @@ export interface QuoteRequest {
   language?: string;
   status: QuoteRequestStatus;
   source?: string;
+  visitorOnline?: boolean;
+  chatClosed?: boolean;
+  chatReplies?: ChatReplyEntry[];
   createdAt: string;
 }
 
@@ -183,6 +192,7 @@ export interface QuoteSettings {
   autoPruneChats?: boolean;
   maxChatsStored?: number;
   chatRetentionDays?: number;
+  appOnline?: boolean;
   updatedAt?: string;
 }
 

@@ -274,13 +274,16 @@
         "language": { "type": "string", "maxLength": 20 },
         "status": { "type": "string", "maxLength": 40 },
         "source": { "type": "string", "maxLength": 100 },
+        "visitorOnline": { "type": "boolean", "description": "Trigger-based online presence flag for website chat visitor" },
+        "chatClosed": { "type": "boolean", "description": "Whether live chat session has been closed/ended" },
+        "chatReplies": { "type": "array", "description": "Bounded live chat replies (max 8 entries, max 280 chars each)" },
         "createdAt": { "type": "string" }
       },
       "required": ["referenceId", "fullName", "email", "selectedItems", "status", "source"]
     },
     "QuoteSettings": {
       "title": "QuoteSettings",
-      "description": "Controls whether website quote/chat submissions are enabled, lists blocked online senders, and configures compact chat DB retention limits",
+      "description": "Controls whether website quote/chat submissions are enabled, lists blocked online senders, tracks trigger-based app presence, and configures compact chat DB retention limits",
       "type": "object",
       "properties": {
         "enabled": { "type": "boolean", "description": "Whether receiving quote requests and chats from the website is enabled" },
@@ -289,6 +292,7 @@
         "autoPruneChats": { "type": "boolean", "description": "Automatically prune old or excess website chats from Firestore" },
         "maxChatsStored": { "type": "integer", "description": "Maximum number of website chat documents retained in Firestore (10-200)" },
         "chatRetentionDays": { "type": "integer", "description": "Days to retain handled/archived website chats before pruning (1-90)" },
+        "appOnline": { "type": "boolean", "description": "Trigger-based online status of the application user for live chat replies" },
         "updatedAt": { "type": "string", "maxLength": 80 }
       },
       "required": ["enabled", "blockedEmails", "blockedPhones"]

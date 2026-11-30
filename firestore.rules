@@ -11,7 +11,16 @@ service cloud.firestore {
         ('deliveryFormat' in data && data.deliveryFormat.matches('^Website Inquiry Chat.*'));
     }
 
-    function isValidCompactChat(data) {
+    function isValidChatReplyEntry(entry) {
+      return entry is map &&
+        entry.keys().hasAll(['sender', 'text', 'createdAt']) &&
+        entry.keys().hasOnly(['sender', 'text', 'createdAt']) &&
+        entry.sender in ['staff', 'visitor'] &&
+        entry.text is string && entry.text.size() > 0 && entry.text.size() <= 280 &&
+        entry.createdAt is string && entry.createdAt.size() > 0 && entry.createdAt.size() <= 60;
+    }
+
+    function isValidCompactChatOnCreate(data) {
       return data.fullName.size() <= 80 &&
         data.email.size() <= 120 &&
         (!('organization' in data) || data.organization.size() == 0) &&
@@ -23,6 +32,8 @@ service cloud.firestore {
         (data.selectedItems.size() == 0 || (data.selectedItems[0] is string && data.selectedItems[0].size() <= 160)) &&
         (!('language' in data) || data.language.size() <= 10) &&
         data.status == 'new' &&
+        (!('chatClosed' in data) || data.chatClosed == false) &&
+        (!('chatReplies' in data) || data.chatReplies.size() == 0) &&
         (!('source' in data) || data.source.size() <= 50);
     }
 
@@ -31,7 +42,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'referenceId', 'fullName', 'organization', 'email', 'phone',
           'deliveryFormat', 'preferredDate', 'notes', 'selectedItems',
-          'language', 'status', 'source', 'createdAt'
+          'language', 'status', 'source', 'visitorOnline', 'chatClosed', 'chatReplies', 'createdAt'
         ]) &&
         data.referenceId is string && data.referenceId.size() > 0 && data.referenceId.size() <= 80 &&
         data.fullName is string && data.fullName.size() > 0 && data.fullName.size() <= 160 &&
@@ -46,6 +57,16 @@ service cloud.firestore {
         (!('language' in data) || (data.language is string && data.language.size() <= 20)) &&
         data.status is string && data.status.size() > 0 && data.status.size() <= 40 &&
         (!('source' in data) || (data.source is string && data.source.size() <= 100)) &&
+        (!('visitorOnline' in data) || data.visitorOnline is bool) &&
+        (!('chatClosed' in data) || data.chatClosed is bool) &&
+        (!('chatReplies' in data) || (
+          data.chatReplies is list &&
+          data.chatReplies.size() <= 8 &&
+          (data.chatReplies.size() == 0 || (
+            isValidChatReplyEntry(data.chatReplies[0]) &&
+            isValidChatReplyEntry(data.chatReplies[data.chatReplies.size() - 1])
+          ))
+        )) &&
         (!('createdAt' in data) || data.createdAt is timestamp || (data.createdAt is string && data.createdAt.size() <= 80));
     }
 
@@ -53,7 +74,8 @@ service cloud.firestore {
       return data.keys().hasAll(['enabled', 'blockedEmails', 'blockedPhones']) &&
         data.keys().hasOnly([
           'enabled', 'blockedEmails', 'blockedPhones',
-          'autoPruneChats', 'maxChatsStored', 'chatRetentionDays', 'updatedAt'
+          'autoPruneChats', 'maxChatsStored', 'chatRetentionDays',
+          'appOnline', 'updatedAt'
         ]) &&
         data.enabled is bool &&
         data.blockedEmails is list && data.blockedEmails.size() <= 200 &&
@@ -63,6 +85,7 @@ service cloud.firestore {
         (!('autoPruneChats' in data) || data.autoPruneChats is bool) &&
         (!('maxChatsStored' in data) || (data.maxChatsStored is int && data.maxChatsStored >= 10 && data.maxChatsStored <= 200)) &&
         (!('chatRetentionDays' in data) || (data.chatRetentionDays is int && data.chatRetentionDays >= 1 && data.chatRetentionDays <= 90)) &&
+        (!('appOnline' in data) || data.appOnline is bool) &&
         (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 80));
     }
 
@@ -76,6 +99,13 @@ service cloud.firestore {
         (emailParts.size() < 2 || !(('@' + emailParts[1]) in get(settingsPath).data.blockedEmails)) &&
         (!('phone' in data) || data.phone == '' || !(data.phone in get(settingsPath).data.blockedPhones))
       );
+    }
+
+    function isAppUserOnline() {
+      let settingsPath = /databases/$(database)/documents/quoteSettings/websiteIntake;
+      return exists(settingsPath) &&
+        ('appOnline' in get(settingsPath).data) &&
+        get(settingsPath).data.appOnline == true;
     }
 
     // Default deny
@@ -208,22 +238,53 @@ service cloud.firestore {
       allow delete: if isValidId(movementId);
     }
 
-    // Website Quote Requests & Compact Chats (Messages)
+    // Website Quote Requests & Trigger-Based Compact Live Chats (Messages)
     match /quoteRequests/{requestId} {
       allow get: if isValidId(requestId);
       allow list: if true;
       allow create: if isValidId(requestId) &&
         isValidQuoteRequest(request.resource.data) &&
-        (!isChatQuoteRequest(request.resource.data) || isValidCompactChat(request.resource.data)) &&
+        (!isChatQuoteRequest(request.resource.data) || isValidCompactChatOnCreate(request.resource.data)) &&
         isWebsiteIntakeAllowed(request.resource.data);
       allow update: if isValidId(requestId) &&
-        isValidQuoteRequest(request.resource.data) &&
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']) &&
-        request.resource.data.status in ['new', 'reviewed', 'quoted', 'archived'];
+        isValidQuoteRequest(request.resource.data) && (
+          // Action 1: Staff updates message status
+          (
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']) &&
+            request.resource.data.status in ['new', 'reviewed', 'quoted', 'archived']
+          ) ||
+          // Action 2: Trigger-based visitor online/offline or end-chat flag (chat docs only)
+          (
+            isChatQuoteRequest(resource.data) &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['visitorOnline', 'chatClosed']) &&
+            (!('chatClosed' in resource.data) || resource.data.chatClosed != true || request.resource.data.chatClosed == true)
+          ) ||
+          // Action 3: Trigger-based live reply (ONLY when BOTH visitor & app user are online, uncapped <= 8 replies)
+          (
+            isChatQuoteRequest(resource.data) &&
+            ('visitorOnline' in resource.data && resource.data.visitorOnline == true) &&
+            (!('chatClosed' in resource.data) || resource.data.chatClosed != true) &&
+            isAppUserOnline() &&
+            isWebsiteIntakeAllowed(resource.data) &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['chatReplies', 'status']) &&
+            request.resource.data.status in ['new', 'reviewed', 'quoted', 'archived'] &&
+            request.resource.data.chatReplies is list &&
+            request.resource.data.chatReplies.size() <= 8 &&
+            (
+              (!('chatReplies' in resource.data) && request.resource.data.chatReplies.size() == 1) ||
+              (
+                'chatReplies' in resource.data &&
+                request.resource.data.chatReplies.size() == resource.data.chatReplies.size() + 1 &&
+                request.resource.data.chatReplies.hasAll(resource.data.chatReplies)
+              )
+            ) &&
+            isValidChatReplyEntry(request.resource.data.chatReplies[request.resource.data.chatReplies.size() - 1])
+          )
+        );
       allow delete: if isValidId(requestId);
     }
 
-    // Website Messaging Settings (Intake Toggle, Blocked Senders & Chat Storage Limits)
+    // Website Messaging Settings (Intake Toggle, Blocked Senders, App Presence & Chat Storage Limits)
     match /quoteSettings/{settingId} {
       allow get: if settingId == 'websiteIntake';
       allow list: if false;
