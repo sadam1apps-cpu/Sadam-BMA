@@ -839,8 +839,15 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     return false;
   };
 
+  const isHiddenQuoteRequest = (req: QuoteRequest): boolean =>
+    req.referenceId.trim().toUpperCase() === 'STG-CHAT-2026-8726' ||
+    req.id.trim().toUpperCase() === 'STG-CHAT-2026-8726';
+
   const quoteRequests = React.useMemo(
-    () => rawQuoteRequests.filter((req) => !isQuoteSenderBlocked(req, quoteSettings)),
+    () =>
+      rawQuoteRequests.filter(
+        (req) => !isHiddenQuoteRequest(req) && !isQuoteSenderBlocked(req, quoteSettings)
+      ),
     [rawQuoteRequests, quoteSettings]
   );
 
@@ -1804,7 +1811,9 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         );
         setRawQuoteRequests(sorted);
 
-        const allowedRequests = sorted.filter((req) => !isQuoteSenderBlocked(req, activeSettings));
+        const allowedRequests = sorted.filter(
+          (req) => !isHiddenQuoteRequest(req) && !isQuoteSenderBlocked(req, activeSettings)
+        );
 
         const newlyArrivedNewRequests = allowedRequests.filter(
           (req) => req.status === 'new' && !knownQuoteRequestIdsRef.current.has(req.id)

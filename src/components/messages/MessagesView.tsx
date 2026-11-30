@@ -71,11 +71,15 @@ export const MessagesView: React.FC = () => {
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(6);
   const [selectedItemsPage, setSelectedItemsPage] = useState(1);
-  const [replyPage, setReplyPage] = useState(1);
+  const [chatPage, setChatPage] = useState(1);
+  const [chatMessagesPerPage, setChatMessagesPerPage] = useState(3);
   const [replyText, setReplyText] = useState('');
   const [isSendingReply, setIsSendingReply] = useState(false);
   const [replyError, setReplyError] = useState<string | null>(null);
   const [isThreadModalOpen, setIsThreadModalOpen] = useState(false);
+  const [threadModalPage, setThreadModalPage] = useState(1);
+  const [isServicesModalOpen, setIsServicesModalOpen] = useState(false);
+  const [servicesModalPage, setServicesModalPage] = useState(1);
 
   const [deleteTarget, setDeleteTarget] = useState<QuoteRequest | null>(null);
   const [blockTarget, setBlockTarget] = useState<QuoteRequest | null>(null);
@@ -91,6 +95,7 @@ export const MessagesView: React.FC = () => {
   const [fullNotesModalText, setFullNotesModalText] = useState<string | null>(null);
 
   const listContainerRef = useRef<HTMLDivElement | null>(null);
+  const chatThreadRef = useRef<HTMLDivElement | null>(null);
 
   // Dynamically fit exact rows inside available height so inbox never scrolls
   useEffect(() => {
@@ -198,6 +203,9 @@ export const MessagesView: React.FC = () => {
 
   useEffect(() => {
     setSelectedItemsPage(1);
+    setIsServicesModalOpen(false);
+    setServicesModalPage(1);
+    setThreadModalPage(1);
   }, [selectedMessageId]);
 
   const selectedRequest =
@@ -215,17 +223,67 @@ export const MessagesView: React.FC = () => {
       selectedReplies.length < MAX_LIVE_CHAT_REPLIES
   );
 
-  const REPLIES_PER_PAGE = 2;
-  const totalReplyPages = Math.max(1, Math.ceil(selectedReplies.length / REPLIES_PER_PAGE));
-  const safeReplyPage = Math.min(replyPage, totalReplyPages);
-  const visibleReplies = selectedReplies.slice(
-    (safeReplyPage - 1) * REPLIES_PER_PAGE,
-    safeReplyPage * REPLIES_PER_PAGE
+  // Dynamically fit chat bubbles inside thread area without scrolling
+  useEffect(() => {
+    if (!selectedIsChat) return;
+    const el = chatThreadRef.current;
+    if (!el) return;
+
+    const computeChatRows = () => {
+      const height = el.clientHeight;
+      if (height > 0) {
+        const count = Math.max(2, Math.floor((height - 4) / 96));
+        setChatMessagesPerPage(count);
+      }
+    };
+
+    computeChatRows();
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver(computeChatRows);
+      observer.observe(el);
+      return () => observer.disconnect();
+    }
+    window.addEventListener('resize', computeChatRows);
+    return () => window.removeEventListener('resize', computeChatRows);
+  }, [selectedIsChat, selectedRequest?.id]);
+
+  const chatTimeline = useMemo(() => {
+    if (!selectedRequest || !selectedIsChat) return [];
+    const entries: Array<{
+      id: string;
+      sender: 'visitor' | 'staff';
+      text: string;
+      createdAt: string;
+    }> = [];
+    if (selectedRequest.notes?.trim()) {
+      entries.push({
+        id: 'initial',
+        sender: 'visitor',
+        text: selectedRequest.notes.trim(),
+        createdAt: selectedRequest.createdAt,
+      });
+    }
+    selectedReplies.forEach((reply, idx) => {
+      entries.push({
+        id: `reply-${idx}`,
+        sender: reply.sender,
+        text: reply.text,
+        createdAt: reply.createdAt,
+      });
+    });
+    return entries;
+  }, [selectedRequest, selectedIsChat, selectedReplies]);
+
+  const totalChatPages = Math.max(1, Math.ceil(chatTimeline.length / chatMessagesPerPage));
+  const safeChatPage = Math.min(chatPage, totalChatPages);
+  const visibleChatMessages = chatTimeline.slice(
+    (safeChatPage - 1) * chatMessagesPerPage,
+    safeChatPage * chatMessagesPerPage
   );
 
   useEffect(() => {
-    setReplyPage(Math.max(1, Math.ceil((selectedRequest?.chatReplies?.length || 0) / REPLIES_PER_PAGE)));
-  }, [selectedRequest?.id, selectedRequest?.chatReplies?.length]);
+    setChatPage(Math.max(1, Math.ceil(chatTimeline.length / chatMessagesPerPage)));
+  }, [selectedRequest?.id, chatTimeline.length, chatMessagesPerPage]);
 
   useEffect(() => {
     setReplyText('');
@@ -335,8 +393,12 @@ export const MessagesView: React.FC = () => {
 
   return (
     <div className="flex-1 min-h-0 flex flex-col gap-2.5 overflow-hidden">
-      {/* Compact Toolbar */}
-      <div className="bg-white border border-slate-200 rounded-xl px-3 py-2.5 shrink-0 flex flex-col gap-2">
+      {/* Compact Toolbar (Hidden on mobile when reading a thread so detail panel gets full screen) */}
+      <div
+        className={`bg-white border border-slate-200 rounded-xl px-3 py-2.5 shrink-0 flex-col gap-2 ${
+          selectedRequest ? 'hidden lg:flex' : 'flex'
+        }`}
+      >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <MessageSquare className="w-4 h-4 text-indigo-600 shrink-0" />
@@ -481,7 +543,7 @@ export const MessagesView: React.FC = () => {
 
         {/* Second Toolbar Row: Status Filter + Search */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div className="flex items-center gap-1 p-0.5 bg-slate-100 rounded-lg overflow-x-auto">
+          <div className="flex items-center flex-wrap gap-1 p-0.5 bg-slate-100 rounded-lg">
             {(['all', 'new', 'reviewed', 'quoted', 'archived'] as const).map((key) => {
               const active = statusFilter === key;
               const label =
@@ -561,6 +623,12 @@ export const MessagesView: React.FC = () => {
                 const style = getStatusStyle(req.status);
                 const isChat = isChatInquiry(req);
                 const isAfterHours = isAfterHoursChat(req);
+                const latestChatReply =
+                  req.chatReplies && req.chatReplies.length > 0
+                    ? req.chatReplies[req.chatReplies.length - 1]
+                    : null;
+                const chatPreviewText =
+                  latestChatReply?.text?.trim() || req.notes?.trim() || req.referenceId;
                 return (
                   <button
                     key={req.id}
@@ -611,20 +679,15 @@ export const MessagesView: React.FC = () => {
                               }`}
                             >
                               {req.visitorOnline && !req.chatClosed
-                                ? isPt
-                                  ? 'Chat · Online'
-                                  : 'Chat · Online'
+                                ? 'Online'
                                 : isAfterHours
                                 ? isPt
-                                  ? 'Chat (Fora de Hora)'
-                                  : 'Chat (After-hours)'
+                                  ? 'Fora de hora'
+                                  : 'After-hours'
                                 : 'Chat'}
-                              {req.chatReplies && req.chatReplies.length > 0
-                                ? ` (${req.chatReplies.length}/${MAX_LIVE_CHAT_REPLIES})`
-                                : ''}
                             </span>
                             <span aria-hidden="true"> · </span>
-                            <span>{req.notes?.trim() || req.referenceId}</span>
+                            <span>{chatPreviewText}</span>
                           </>
                         ) : (
                           req.organization || req.referenceId
@@ -683,9 +746,367 @@ export const MessagesView: React.FC = () => {
                 {isPt ? 'Selecione uma mensagem' : 'Select a message'}
               </p>
             </div>
+          ) : selectedIsChat ? (
+            <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+              {/* Clean 2-Line Chat Header */}
+              <div className="px-3.5 py-2.5 border-b border-slate-100 flex items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-2 min-w-0 flex-1">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedMessageId(null)}
+                    className="lg:hidden p-1.5 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-100 cursor-pointer shrink-0"
+                    aria-label={isPt ? 'Voltar' : 'Back'}
+                  >
+                    <ArrowLeft className="w-4 h-4" />
+                  </button>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <h2 className="text-sm font-bold text-slate-900 truncate">
+                        {selectedRequest.fullName || selectedRequest.email}
+                      </h2>
+                      <span
+                        className={`text-[11px] font-semibold whitespace-nowrap shrink-0 ${
+                          selectedChatClosed
+                            ? 'text-slate-400'
+                            : selectedVisitorOnline && isAppOnlineForChat
+                            ? 'text-emerald-600'
+                            : selectedVisitorOnline
+                            ? 'text-amber-600'
+                            : 'text-slate-400'
+                        }`}
+                      >
+                        {selectedChatClosed
+                          ? isPt
+                            ? 'Terminado'
+                            : 'Ended'
+                          : selectedVisitorOnline && isAppOnlineForChat
+                          ? isPt
+                            ? 'Online agora'
+                            : 'Online now'
+                          : selectedVisitorOnline
+                          ? isPt
+                            ? 'Visitante online'
+                            : 'Visitor online'
+                          : 'Offline'}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 text-[11px] text-slate-500 min-w-0 truncate">
+                      {selectedRequest.email && (
+                        <a
+                          href={`mailto:${selectedRequest.email}`}
+                          className="text-indigo-600 hover:text-indigo-800 truncate"
+                        >
+                          {selectedRequest.email}
+                        </a>
+                      )}
+                      {selectedRequest.phone && (
+                        <>
+                          {selectedRequest.email && <span aria-hidden="true">·</span>}
+                          <a
+                            href={`tel:${selectedRequest.phone}`}
+                            className="hover:text-slate-800 tabular-nums shrink-0"
+                          >
+                            {selectedRequest.phone}
+                          </a>
+                        </>
+                      )}
+                      {selectedIsAfterHours && (
+                        <>
+                          {(selectedRequest.email || selectedRequest.phone) && (
+                            <span aria-hidden="true">·</span>
+                          )}
+                          <span className="inline-flex items-center gap-1 text-amber-700 font-medium shrink-0">
+                            <Moon className="w-3 h-3" />
+                            <span>{isPt ? 'Fora de hora' : 'After-hours'}</span>
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Essential Chat Actions Only */}
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => updateQuoteRequestStatus(selectedRequest.id, 'reviewed')}
+                    disabled={selectedRequest.status === 'reviewed'}
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer whitespace-nowrap ${
+                      selectedRequest.status === 'reviewed'
+                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200 opacity-80 cursor-default'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                    }`}
+                    title={isPt ? 'Marcar como analisado' : 'Mark as reviewed'}
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">
+                      {selectedRequest.status === 'reviewed'
+                        ? isPt
+                          ? 'Visto'
+                          : 'Done'
+                        : isPt
+                        ? 'Marcar visto'
+                        : 'Mark done'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateQuoteRequestStatus(
+                        selectedRequest.id,
+                        selectedRequest.status === 'archived' ? 'new' : 'archived'
+                      )
+                    }
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold border bg-white text-slate-700 border-slate-200 hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+                    title={
+                      selectedRequest.status === 'archived'
+                        ? isPt
+                          ? 'Reabrir'
+                          : 'Reopen'
+                        : statusLabels.archived
+                    }
+                  >
+                    <Archive className="w-3.5 h-3.5" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => openBlockModal(selectedRequest)}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold border bg-white text-amber-700 border-amber-200 hover:bg-amber-50 cursor-pointer whitespace-nowrap"
+                    title={isPt ? 'Bloquear remetente' : 'Block sender'}
+                  >
+                    <Ban className="w-3.5 h-3.5" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setDeleteTarget(selectedRequest)}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold border bg-white text-rose-600 border-rose-200 hover:bg-rose-50 cursor-pointer whitespace-nowrap"
+                    title={isPt ? 'Eliminar' : 'Delete'}
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Single-Line Selected Services Strip (Only shown if visitor picked services) */}
+              {selectedItemsTotal > 0 && (
+                <div className="px-3.5 py-1.5 bg-slate-50/80 border-b border-slate-100 flex items-center justify-between gap-2 text-[11px] shrink-0">
+                  <span className="text-slate-600 truncate">
+                    <span className="font-semibold text-slate-700">
+                      {isPt ? 'Interesse:' : 'Interested in:'}
+                    </span>{' '}
+                    {selectedRequest.selectedItems[0]}
+                  </span>
+                  {selectedItemsTotal > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => setIsServicesModalOpen(true)}
+                      className="font-semibold text-indigo-600 hover:text-indigo-800 shrink-0 cursor-pointer whitespace-nowrap"
+                    >
+                      +{selectedItemsTotal - 1} {isPt ? 'mais' : 'more'}
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* Unified Chronological Chat Bubble Thread + Composer (Zero Scroll) */}
+              <div className="flex-1 min-h-0 px-3.5 py-2.5 flex flex-col justify-between gap-2 overflow-hidden">
+                {(chatTimeline.length > chatMessagesPerPage ||
+                  chatTimeline.some((m) => m.text.length > 140)) && (
+                  <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 shrink-0">
+                    {chatTimeline.length > chatMessagesPerPage ? (
+                      <div className="flex items-center gap-1.5 tabular-nums">
+                        <button
+                          type="button"
+                          disabled={safeChatPage <= 1}
+                          onClick={() => setChatPage((p) => Math.max(1, p - 1))}
+                          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-slate-200 bg-white text-slate-700 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                        >
+                          <ChevronLeft className="w-3 h-3" />
+                          <span>{isPt ? 'Ant.' : 'Older'}</span>
+                        </button>
+                        <span>
+                          {safeChatPage}/{totalChatPages}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={safeChatPage >= totalChatPages}
+                          onClick={() =>
+                            setChatPage((p) => Math.min(totalChatPages, p + 1))
+                          }
+                          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-slate-200 bg-white text-slate-700 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                        >
+                          <span>{isPt ? 'Rec.' : 'Newer'}</span>
+                          <ChevronRight className="w-3 h-3" />
+                        </button>
+                      </div>
+                    ) : (
+                      <span />
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => setIsThreadModalOpen(true)}
+                      className="font-semibold text-indigo-600 hover:text-indigo-800 cursor-pointer whitespace-nowrap"
+                    >
+                      {isPt ? 'Ver tudo' : 'View all'} ({chatTimeline.length})
+                    </button>
+                  </div>
+                )}
+
+                <div
+                  ref={chatThreadRef}
+                  className={`flex-1 min-h-0 flex flex-col gap-2 overflow-hidden ${
+                    visibleChatMessages.length === 0 ? 'justify-center items-center' : 'justify-end'
+                  }`}
+                >
+                  {visibleChatMessages.length === 0 ? (
+                    <p className="text-xs text-slate-400">
+                      {isPt ? 'Sem mensagens neste chat.' : 'No messages in this chat yet.'}
+                    </p>
+                  ) : (
+                    visibleChatMessages.map((entry) => {
+                      const isStaff = entry.sender === 'staff';
+                      const senderLabel = isStaff
+                        ? isPt
+                          ? 'Você'
+                          : 'You'
+                        : (selectedRequest.fullName || (isPt ? 'Visitante' : 'Visitor')).split(' ')[0];
+                      const timeLabel = new Date(entry.createdAt).toLocaleTimeString([], {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      });
+                      const isLong = entry.text.length > 140;
+
+                      return (
+                        <div
+                          key={`${selectedRequest.id}-${entry.id}`}
+                          className={`flex flex-col ${isStaff ? 'items-end' : 'items-start'}`}
+                        >
+                          <div
+                            className={`max-w-[88%] sm:max-w-[78%] rounded-2xl px-3 py-2 text-xs ${
+                              isStaff
+                                ? 'bg-indigo-600 text-white rounded-tr-sm'
+                                : 'bg-slate-100 text-slate-900 rounded-tl-sm'
+                            }`}
+                          >
+                            <div
+                              className={`flex items-center justify-between gap-3 text-[10px] mb-0.5 ${
+                                isStaff ? 'text-indigo-100' : 'text-slate-500'
+                              }`}
+                            >
+                              <span className="font-semibold">{senderLabel}</span>
+                              <span className="font-mono tabular-nums">{timeLabel}</span>
+                            </div>
+                            <p className="line-clamp-3 leading-snug break-words">{entry.text}</p>
+                            {isLong && (
+                              <button
+                                type="button"
+                                onClick={() => setFullNotesModalText(entry.text)}
+                                className={`mt-1 text-[11px] font-semibold underline cursor-pointer ${
+                                  isStaff
+                                    ? 'text-indigo-100 hover:text-white'
+                                    : 'text-indigo-600 hover:text-indigo-800'
+                                }`}
+                              >
+                                {isPt ? 'Ler mais' : 'Read more'}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+
+                {/* Clean Reply Composer */}
+                <div className="pt-2 border-t border-slate-100 shrink-0">
+                  {replyError && (
+                    <p className="text-[11px] text-rose-600 font-medium mb-1">{replyError}</p>
+                  )}
+                  {canReplyLive ? (
+                    <form onSubmit={handleSendReply} className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        maxLength={CHAT_REPLY_MAX_LENGTH}
+                        value={replyText}
+                        onChange={(e) => setReplyText(e.target.value)}
+                        placeholder={
+                          isPt ? 'Responder ao visitante...' : 'Reply to visitor...'
+                        }
+                        className="flex-1 min-w-0 px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+                      />
+                      {replyText.length > 0 && (
+                        <span className="text-[10px] font-mono tabular-nums text-slate-400 shrink-0 hidden sm:inline">
+                          {CHAT_REPLY_MAX_LENGTH - replyText.length}
+                        </span>
+                      )}
+                      <button
+                        type="submit"
+                        disabled={!replyText.trim() || isSendingReply}
+                        className="inline-flex items-center gap-1 px-3 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-45 rounded-xl cursor-pointer disabled:cursor-not-allowed shrink-0 whitespace-nowrap"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        <span>{isPt ? 'Enviar' : 'Send'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => endLiveChatSession(selectedRequest.id)}
+                        className="px-2.5 py-2 text-[11px] font-semibold text-rose-600 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-xl cursor-pointer shrink-0 whitespace-nowrap"
+                        title={isPt ? 'Terminar conversa' : 'End chat session'}
+                      >
+                        {isPt ? 'Fim' : 'End'}
+                      </button>
+                    </form>
+                  ) : (
+                    <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 border border-slate-200/70 text-xs text-slate-600">
+                      <span className="truncate">
+                        {selectedReplies.length >= MAX_LIVE_CHAT_REPLIES
+                          ? isPt
+                            ? 'Limite de respostas ao vivo atingido.'
+                            : 'Live chat reply limit reached.'
+                          : selectedChatClosed
+                          ? isPt
+                            ? 'Esta conversa foi encerrada.'
+                            : 'This chat has ended.'
+                          : !selectedVisitorOnline
+                          ? isPt
+                            ? 'Visitante offline — responda por email.'
+                            : 'Visitor is offline — follow up by email.'
+                          : isPt
+                          ? 'Está offline para respostas ao vivo.'
+                          : 'You are offline for live chat.'}
+                      </span>
+                      {selectedVisitorOnline &&
+                      !isAppOnlineForChat &&
+                      !selectedChatClosed &&
+                      quoteSettings.enabled ? (
+                        <button
+                          type="button"
+                          onClick={toggleAppOnlineForChat}
+                          className="text-xs font-bold text-indigo-600 hover:text-indigo-800 shrink-0 cursor-pointer whitespace-nowrap"
+                        >
+                          {isPt ? 'Ficar Online' : 'Go Online'}
+                        </button>
+                      ) : selectedRequest.email ? (
+                        <a
+                          href={`mailto:${selectedRequest.email}`}
+                          className="text-xs font-bold text-indigo-600 hover:text-indigo-800 shrink-0 whitespace-nowrap"
+                        >
+                          Email
+                        </a>
+                      ) : null}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
           ) : (
             <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-              {/* Top Action & Sender Header */}
+              {/* Top Action & Sender Header (Quote Request) */}
               <div className="px-3.5 py-2.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2 shrink-0">
                 <div className="flex items-center gap-2 min-w-0">
                   <button
@@ -709,13 +1130,7 @@ export const MessagesView: React.FC = () => {
                     </div>
                     <div className="text-[11px] text-slate-500 tabular-nums flex items-center gap-1.5 flex-wrap">
                       <span className="font-semibold text-slate-700">
-                        {selectedIsChat
-                          ? isPt
-                            ? 'Chat do Website'
-                            : 'Website Chat'
-                          : isPt
-                          ? 'Pedido de Cotação'
-                          : 'Quote Request'}
+                        {isPt ? 'Pedido de Cotação' : 'Quote Request'}
                       </span>
                       <span aria-hidden="true">·</span>
                       <span className="font-mono text-indigo-700 font-semibold">
@@ -727,46 +1142,6 @@ export const MessagesView: React.FC = () => {
                       <span className={`font-semibold ${getStatusStyle(selectedRequest.status).textClass}`}>
                         {getStatusStyle(selectedRequest.status).label}
                       </span>
-                      {selectedIsChat && selectedRequest.language && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="uppercase font-medium text-slate-600">
-                            {selectedRequest.language}
-                          </span>
-                        </>
-                      )}
-                      {selectedIsChat && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span
-                            className={`font-semibold ${
-                              selectedChatClosed
-                                ? 'text-slate-500'
-                                : selectedVisitorOnline && isAppOnlineForChat
-                                ? 'text-emerald-700'
-                                : selectedVisitorOnline
-                                ? 'text-amber-700'
-                                : 'text-slate-500'
-                            }`}
-                          >
-                            {selectedChatClosed
-                              ? isPt
-                                ? 'Sessão Terminada'
-                                : 'Chat Ended'
-                              : selectedVisitorOnline && isAppOnlineForChat
-                              ? isPt
-                                ? 'Ambos Online (Ao Vivo)'
-                                : 'Both Online (Live)'
-                              : selectedVisitorOnline
-                              ? isPt
-                                ? 'Visitante Online · Você está Offline'
-                                : 'Visitor Online · You are Offline'
-                              : isPt
-                              ? 'Visitante Offline'
-                              : 'Visitor Offline'}
-                          </span>
-                        </>
-                      )}
                     </div>
                   </div>
                 </div>
@@ -842,24 +1217,12 @@ export const MessagesView: React.FC = () => {
                 </div>
               </div>
 
-              {/* After-Hours Highlight Banner (Offline Queue) */}
-              {selectedIsAfterHours && (
-                <div className="px-3.5 py-1.5 bg-amber-50 border-b border-amber-200 flex items-center gap-2 text-[11px] font-semibold text-amber-800 shrink-0">
-                  <Moon className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                  <span className="truncate">
-                    {isPt
-                      ? 'Fila Offline · Enviado fora do horário de expediente de Pemba'
-                      : 'After-Hours Offline Queue · Submitted while Pemba office was closed'}
-                  </span>
-                </div>
-              )}
-
               {/* Compact Content Area (Zero Nested Boxes, Fits Viewport) */}
               <div className="flex-1 min-h-0 px-3.5 py-3 flex flex-col gap-3 overflow-hidden">
                 {/* Flat Contact & Quote Metadata (Only non-empty fields rendered) */}
                 {(selectedRequest.email ||
                   selectedRequest.phone ||
-                  (!selectedIsChat && selectedRequest.deliveryFormat) ||
+                  selectedRequest.deliveryFormat ||
                   selectedRequest.preferredDate) && (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1.5 text-xs pb-2.5 border-b border-slate-100 shrink-0">
                     {selectedRequest.email && (
@@ -880,7 +1243,7 @@ export const MessagesView: React.FC = () => {
                         <span>{selectedRequest.phone}</span>
                       </a>
                     )}
-                    {!selectedIsChat && selectedRequest.deliveryFormat && (
+                    {selectedRequest.deliveryFormat && (
                       <div className="flex items-center gap-1.5 text-slate-700 truncate">
                         <FileText className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                         <span className="truncate">{selectedRequest.deliveryFormat}</span>
@@ -895,57 +1258,12 @@ export const MessagesView: React.FC = () => {
                   </div>
                 )}
 
-                {/* For Chat Inquiries: Notes is the Primary Message Body */}
-                {selectedIsChat && selectedRequest.notes?.trim() && (
-                  <div className="pb-2 border-b border-slate-100 shrink-0">
-                    <div className="flex items-center justify-between gap-2 mb-1">
-                      <span className="text-[11px] font-semibold text-slate-500">
-                        {isPt ? 'Mensagem Inicial do Visitante' : 'Initial Visitor Message'}
-                      </span>
-                      <div className="flex items-center gap-2">
-                        <span
-                          className={`text-[10px] font-mono tabular-nums ${
-                            selectedRequest.notes.trim().length > CHAT_MAX_NOTE_LENGTH
-                              ? 'text-amber-600 font-semibold'
-                              : 'text-slate-400'
-                          }`}
-                        >
-                          {selectedRequest.notes.trim().length}/{CHAT_MAX_NOTE_LENGTH}
-                        </span>
-                        {selectedRequest.notes.length > 160 && (
-                          <button
-                            type="button"
-                            onClick={() => setFullNotesModalText(selectedRequest.notes || '')}
-                            className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 cursor-pointer"
-                          >
-                            {isPt ? 'Ler tudo' : 'Read full'}
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                    <p
-                      className={`text-xs text-slate-900 bg-slate-50 border border-slate-200/80 rounded-lg px-3 py-2 leading-relaxed ${
-                        selectedReplies.length > 0 ? 'line-clamp-2' : 'line-clamp-4'
-                      }`}
-                    >
-                      {selectedRequest.notes}
-                    </p>
-                  </div>
-                )}
-
                 {/* Selected Items (Compact, Paginated) */}
                 {selectedItemsTotal > 0 && (
                   <div className="shrink-0 flex flex-col overflow-hidden">
                     <div className="flex items-center justify-between gap-2 mb-1 shrink-0">
                       <span className="text-[11px] font-semibold text-slate-500">
-                        {selectedIsChat
-                          ? isPt
-                            ? 'Serviços Selecionados no Site'
-                            : 'Selected Site Services'
-                          : isPt
-                          ? 'Itens Solicitados'
-                          : 'Requested Items'}{' '}
-                        ({selectedItemsTotal})
+                        {isPt ? 'Itens Solicitados' : 'Requested Items'} ({selectedItemsTotal})
                       </span>
                       {selectedItemsTotalPages > 1 && (
                         <div className="flex items-center gap-1 text-[10px] text-slate-500 tabular-nums">
@@ -989,7 +1307,7 @@ export const MessagesView: React.FC = () => {
                 )}
 
                 {/* Client Notes for Quote Requests (Only shown if provided) */}
-                {!selectedIsChat && selectedRequest.notes?.trim() && (
+                {selectedRequest.notes?.trim() && (
                   <div className="pt-1 shrink-0">
                     <div className="flex items-center justify-between gap-2 mb-0.5">
                       <span className="text-[11px] font-semibold text-slate-500">
@@ -1008,184 +1326,6 @@ export const MessagesView: React.FC = () => {
                     <p className="text-xs text-slate-800 line-clamp-3 leading-relaxed">
                       {selectedRequest.notes}
                     </p>
-                  </div>
-                )}
-
-                {/* Trigger-Based Dual-Online Live Chat Thread + Reply Bar */}
-                {selectedIsChat && (
-                  <div className="flex-1 min-h-0 flex flex-col justify-between gap-2 pt-1 overflow-hidden">
-                    <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-                      <div className="flex items-center justify-between gap-2 mb-1 shrink-0">
-                        <span className="text-[11px] font-semibold text-slate-500 tabular-nums">
-                          {isPt ? 'Respostas ao Vivo' : 'Live Replies'} ({selectedReplies.length}/
-                          {MAX_LIVE_CHAT_REPLIES})
-                        </span>
-
-                        <div className="flex items-center gap-1.5">
-                          {selectedReplies.length > REPLIES_PER_PAGE && (
-                            <div className="flex items-center gap-1 text-[10px] text-slate-500 tabular-nums">
-                              <span>
-                                {safeReplyPage}/{totalReplyPages}
-                              </span>
-                              <button
-                                type="button"
-                                disabled={safeReplyPage <= 1}
-                                onClick={() => setReplyPage((p) => Math.max(1, p - 1))}
-                                className="p-0.5 rounded border border-slate-200 bg-white disabled:opacity-40 cursor-pointer"
-                              >
-                                <ChevronLeft className="w-3 h-3" />
-                              </button>
-                              <button
-                                type="button"
-                                disabled={safeReplyPage >= totalReplyPages}
-                                onClick={() =>
-                                  setReplyPage((p) => Math.min(totalReplyPages, p + 1))
-                                }
-                                className="p-0.5 rounded border border-slate-200 bg-white disabled:opacity-40 cursor-pointer"
-                              >
-                                <ChevronRight className="w-3 h-3" />
-                              </button>
-                            </div>
-                          )}
-
-                          {selectedReplies.length > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => setIsThreadModalOpen(true)}
-                              className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 cursor-pointer whitespace-nowrap"
-                            >
-                              {isPt ? 'Ver histórico' : 'View thread'}
-                            </button>
-                          )}
-
-                          {selectedVisitorOnline && !selectedChatClosed && (
-                            <button
-                              type="button"
-                              onClick={() => endLiveChatSession(selectedRequest.id)}
-                              className="text-[11px] font-semibold text-rose-600 hover:text-rose-800 cursor-pointer whitespace-nowrap"
-                            >
-                              {isPt ? 'Terminar' : 'End chat'}
-                            </button>
-                          )}
-                        </div>
-                      </div>
-
-                      {selectedReplies.length === 0 ? (
-                        <div className="flex-1 min-h-0 flex items-center justify-center rounded-lg border border-dashed border-slate-200 bg-slate-50/60 px-3 py-2 text-[11px] text-slate-500 text-center">
-                          {canReplyLive
-                            ? isPt
-                              ? 'Visitante online agora — envie uma resposta curta abaixo.'
-                              : 'Visitor is online now — send a concise reply below.'
-                            : selectedChatClosed
-                            ? isPt
-                              ? 'Esta conversa ao vivo foi encerrada.'
-                              : 'This live chat session has ended.'
-                            : isPt
-                            ? 'Respostas ao vivo ficam ativas quando ambos estiverem online.'
-                            : 'Live replies unlock only when both visitor and app user are online.'}
-                        </div>
-                      ) : (
-                        <div className="space-y-1.5 overflow-hidden">
-                          {visibleReplies.map((reply, idx) => {
-                            const isStaff = reply.sender === 'staff';
-                            return (
-                              <div
-                                key={`${selectedRequest.id}-reply-${safeReplyPage}-${idx}`}
-                                className={`px-2.5 py-1.5 rounded-lg border text-xs ${
-                                  isStaff
-                                    ? 'bg-indigo-50/70 border-indigo-200/80 text-slate-900'
-                                    : 'bg-slate-50 border-slate-200/80 text-slate-800'
-                                }`}
-                              >
-                                <div className="flex items-center justify-between gap-2 text-[10px] mb-0.5">
-                                  <span
-                                    className={`font-bold ${
-                                      isStaff ? 'text-indigo-700' : 'text-slate-600'
-                                    }`}
-                                  >
-                                    {isStaff
-                                      ? isPt
-                                        ? 'Equipa'
-                                        : 'You (Staff)'
-                                      : selectedRequest.fullName || (isPt ? 'Visitante' : 'Visitor')}
-                                  </span>
-                                  <span className="font-mono text-slate-400 tabular-nums">
-                                    {new Date(reply.createdAt).toLocaleTimeString([], {
-                                      hour: '2-digit',
-                                      minute: '2-digit',
-                                    })}
-                                  </span>
-                                </div>
-                                <p className="line-clamp-2 leading-snug">{reply.text}</p>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Live Reply Composer (Active ONLY when BOTH are online & under 8-reply quota) */}
-                    <div className="pt-1.5 border-t border-slate-100 shrink-0">
-                      {replyError && (
-                        <p className="text-[11px] text-rose-600 font-medium mb-1">{replyError}</p>
-                      )}
-                      {canReplyLive ? (
-                        <form onSubmit={handleSendReply} className="flex items-center gap-1.5">
-                          <input
-                            type="text"
-                            maxLength={CHAT_REPLY_MAX_LENGTH}
-                            value={replyText}
-                            onChange={(e) => setReplyText(e.target.value)}
-                            placeholder={
-                              isPt
-                                ? 'Escreva uma resposta curta (máx. 280)...'
-                                : 'Write a concise live reply (max 280 chars)...'
-                            }
-                            className="flex-1 min-w-0 px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
-                          />
-                          <span className="text-[10px] font-mono tabular-nums text-slate-400 shrink-0 hidden sm:inline">
-                            {replyText.length}/{CHAT_REPLY_MAX_LENGTH}
-                          </span>
-                          <button
-                            type="submit"
-                            disabled={!replyText.trim() || isSendingReply}
-                            className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-45 rounded-lg cursor-pointer disabled:cursor-not-allowed shrink-0"
-                          >
-                            <Send className="w-3.5 h-3.5" />
-                            <span>{isPt ? 'Enviar' : 'Send'}</span>
-                          </button>
-                        </form>
-                      ) : (
-                        <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200/80 text-[11px] text-slate-600">
-                          <span className="truncate">
-                            {selectedReplies.length >= MAX_LIVE_CHAT_REPLIES
-                              ? isPt
-                                ? `Limite de ${MAX_LIVE_CHAT_REPLIES}/${MAX_LIVE_CHAT_REPLIES} respostas atingido para poupar quota.`
-                                : `Reply limit reached (${MAX_LIVE_CHAT_REPLIES}/${MAX_LIVE_CHAT_REPLIES}) to save Firebase quota.`
-                              : selectedChatClosed
-                              ? isPt
-                                ? 'Sessão encerrada — responda por email ou telefone.'
-                                : 'Chat ended — contact visitor via email or phone.'
-                              : !selectedVisitorOnline
-                              ? isPt
-                                ? 'Visitante offline — resposta ao vivo requer ambos online.'
-                                : 'Visitor offline — live reply requires both visitor & app user online.'
-                              : isPt
-                              ? 'Está offline para chat — ative "Chat: Online" acima.'
-                              : 'You are offline for live chat — switch "Live: Online" above to reply.'}
-                          </span>
-                          {selectedVisitorOnline && !isAppOnlineForChat && !selectedChatClosed && quoteSettings.enabled && (
-                            <button
-                              type="button"
-                              onClick={toggleAppOnlineForChat}
-                              className="text-[11px] font-bold text-indigo-600 hover:text-indigo-800 shrink-0 cursor-pointer"
-                            >
-                              {isPt ? 'Ficar Online' : 'Go Online'}
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </div>
                   </div>
                 )}
               </div>
@@ -1558,15 +1698,80 @@ export const MessagesView: React.FC = () => {
         </div>
       )}
 
-      {/* Full Live Thread Modal */}
+      {/* Selected Services Modal (for chats with multiple site services, paginated) */}
+      {isServicesModalOpen && selectedRequest && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="fixed inset-0" onClick={() => setIsServicesModalOpen(false)} />
+          <div className="relative bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-sm p-4 z-10">
+            <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+              <h3 className="text-sm font-bold text-slate-900">
+                {isPt ? 'Serviços Selecionados' : 'Selected Services'} ({selectedItemsTotal})
+              </h3>
+              <button
+                type="button"
+                onClick={() => setIsServicesModalOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {(() => {
+              const perPage = 5;
+              const totalSvcPages = Math.max(1, Math.ceil(selectedRequest.selectedItems.length / perPage));
+              const safeSvcPage = Math.min(servicesModalPage, totalSvcPages);
+              const visibleSvc = selectedRequest.selectedItems.slice(
+                (safeSvcPage - 1) * perPage,
+                safeSvcPage * perPage
+              );
+              return (
+                <>
+                  <ul className="mt-3 divide-y divide-slate-100 text-xs">
+                    {visibleSvc.map((item, idx) => (
+                      <li key={`svc-modal-${safeSvcPage}-${idx}`} className="py-1.5 text-slate-800 font-medium">
+                        {item}
+                      </li>
+                    ))}
+                  </ul>
+                  {totalSvcPages > 1 && (
+                    <div className="mt-2.5 flex items-center justify-between text-[11px] text-slate-500 tabular-nums">
+                      <span>
+                        {safeSvcPage} / {totalSvcPages}
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={safeSvcPage <= 1}
+                          onClick={() => setServicesModalPage((p) => Math.max(1, p - 1))}
+                          className="p-1 rounded border border-slate-200 disabled:opacity-40 cursor-pointer"
+                        >
+                          <ChevronLeft className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={safeSvcPage >= totalSvcPages}
+                          onClick={() => setServicesModalPage((p) => Math.min(totalSvcPages, p + 1))}
+                          className="p-1 rounded border border-slate-200 disabled:opacity-40 cursor-pointer"
+                        >
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </>
+              );
+            })()}
+          </div>
+        </div>
+      )}
+
+      {/* Full Live Thread Modal (Paginated, Zero Scroll) */}
       {isThreadModalOpen && selectedRequest && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="fixed inset-0" onClick={() => setIsThreadModalOpen(false)} />
-          <div className="relative bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-md p-4 z-10">
-            <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+          <div className="relative bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-md p-4 z-10 flex flex-col">
+            <div className="flex items-center justify-between pb-2 border-b border-slate-100 shrink-0">
               <h3 className="text-sm font-bold text-slate-900">
-                {isPt ? 'Histórico do Chat' : 'Live Chat Thread'} ({selectedReplies.length}/
-                {MAX_LIVE_CHAT_REPLIES})
+                {selectedRequest.fullName || (isPt ? 'Histórico do Chat' : 'Conversation')}
               </h3>
               <button
                 type="button"
@@ -1576,39 +1781,76 @@ export const MessagesView: React.FC = () => {
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="mt-3 space-y-2 text-xs">
-              {selectedRequest.notes && (
-                <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
-                  <div className="text-[10px] font-bold text-slate-500 mb-0.5">
-                    {selectedRequest.fullName}
+            {(() => {
+              const perPage = 4;
+              const totalModalPages = Math.max(1, Math.ceil(chatTimeline.length / perPage));
+              const safeModalPage = Math.min(threadModalPage, totalModalPages);
+              const visibleModalEntries = chatTimeline.slice(
+                (safeModalPage - 1) * perPage,
+                safeModalPage * perPage
+              );
+              return (
+                <>
+                  <div className="mt-3 space-y-2 text-xs">
+                    {visibleModalEntries.map((entry) => {
+                      const isStaff = entry.sender === 'staff';
+                      return (
+                        <div
+                          key={`modal-${entry.id}`}
+                          className={`p-2.5 rounded-xl ${
+                            isStaff
+                              ? 'bg-indigo-600 text-white ml-6'
+                              : 'bg-slate-100 text-slate-900 mr-6'
+                          }`}
+                        >
+                          <div
+                            className={`flex items-center justify-between text-[10px] mb-0.5 ${
+                              isStaff ? 'text-indigo-100' : 'text-slate-500'
+                            }`}
+                          >
+                            <span className="font-semibold">
+                              {isStaff ? (isPt ? 'Você' : 'You') : selectedRequest.fullName}
+                            </span>
+                            <span className="font-mono tabular-nums">
+                              {new Date(entry.createdAt).toLocaleTimeString([], {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </span>
+                          </div>
+                          <p className="leading-snug line-clamp-4 break-words">{entry.text}</p>
+                        </div>
+                      );
+                    })}
                   </div>
-                  <p className="text-slate-800 leading-relaxed">{selectedRequest.notes}</p>
-                </div>
-              )}
-              {selectedReplies.map((reply, idx) => (
-                <div
-                  key={`modal-reply-${idx}`}
-                  className={`p-2 rounded-lg border ${
-                    reply.sender === 'staff'
-                      ? 'bg-indigo-50 border-indigo-200'
-                      : 'bg-slate-50 border-slate-200'
-                  }`}
-                >
-                  <div className="flex items-center justify-between text-[10px] mb-0.5">
-                    <span className="font-bold text-slate-700">
-                      {reply.sender === 'staff' ? (isPt ? 'Equipa' : 'Staff') : selectedRequest.fullName}
-                    </span>
-                    <span className="font-mono text-slate-400">
-                      {new Date(reply.createdAt).toLocaleTimeString([], {
-                        hour: '2-digit',
-                        minute: '2-digit',
-                      })}
-                    </span>
-                  </div>
-                  <p className="text-slate-800 leading-snug">{reply.text}</p>
-                </div>
-              ))}
-            </div>
+                  {totalModalPages > 1 && (
+                    <div className="mt-3 pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500 tabular-nums">
+                      <span>
+                        {safeModalPage} / {totalModalPages}
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={safeModalPage <= 1}
+                          onClick={() => setThreadModalPage((p) => Math.max(1, p - 1))}
+                          className="p-1 rounded border border-slate-200 disabled:opacity-40 cursor-pointer"
+                        >
+                          <ChevronLeft className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={safeModalPage >= totalModalPages}
+                          onClick={() => setThreadModalPage((p) => Math.min(totalModalPages, p + 1))}
+                          className="p-1 rounded border border-slate-200 disabled:opacity-40 cursor-pointer"
+                        >
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </>
+              );
+            })()}
           </div>
         </div>
       )}
