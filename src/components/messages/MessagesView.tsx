@@ -22,7 +22,21 @@ import {
   AlertTriangle,
   Plus,
   X,
+  Moon,
+  Database,
 } from 'lucide-react';
+import {
+  CHAT_MAX_NOTE_LENGTH,
+  DEFAULT_MAX_CHATS_STORED,
+  DEFAULT_CHAT_RETENTION_DAYS,
+} from '../../services/firebaseDb';
+
+const isChatInquiry = (req: QuoteRequest): boolean =>
+  req.referenceId.startsWith('STG-CHAT-') ||
+  (req.deliveryFormat || '').startsWith('Website Inquiry Chat');
+
+const isAfterHoursChat = (req: QuoteRequest): boolean =>
+  req.deliveryFormat === 'Website Inquiry Chat (Offline Queue)';
 
 export const MessagesView: React.FC = () => {
   const {
@@ -36,12 +50,15 @@ export const MessagesView: React.FC = () => {
     toggleWebsiteMessagesEnabled,
     blockQuoteSender,
     unblockQuoteSender,
+    updateChatStorageSettings,
+    cleanupOldChats,
     language,
   } = useBusiness();
 
   const isPt = language === 'pt';
 
   const [searchTerm, setSearchTerm] = useState('');
+  const [channelFilter, setChannelFilter] = useState<'all' | 'quotes' | 'chat'>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | QuoteRequestStatus>('all');
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(6);
@@ -53,6 +70,8 @@ export const MessagesView: React.FC = () => {
   const [blockDomainChecked, setBlockDomainChecked] = useState(false);
   const [blockPhoneChecked, setBlockPhoneChecked] = useState(true);
   const [isBlockedModalOpen, setIsBlockedModalOpen] = useState(false);
+  const [isStorageModalOpen, setIsStorageModalOpen] = useState(false);
+  const [cleanupFeedback, setCleanupFeedback] = useState<string | null>(null);
   const [manualBlockInput, setManualBlockInput] = useState('');
   const [manualBlockType, setManualBlockType] = useState<'email' | 'phone'>('email');
   const [blockedModalPage, setBlockedModalPage] = useState(1);
@@ -104,9 +123,35 @@ export const MessagesView: React.FC = () => {
     return { label: statusLabels.new, textClass: 'text-indigo-700', dotClass: 'bg-indigo-600' };
   };
 
+  const channelCounts = useMemo(() => {
+    const chat = quoteRequests.filter(isChatInquiry).length;
+    return {
+      all: quoteRequests.length,
+      quotes: quoteRequests.length - chat,
+      chat,
+    };
+  }, [quoteRequests]);
+
+  const channelScopedRequests = useMemo(() => {
+    if (channelFilter === 'chat') return quoteRequests.filter(isChatInquiry);
+    if (channelFilter === 'quotes') return quoteRequests.filter((q) => !isChatInquiry(q));
+    return quoteRequests;
+  }, [quoteRequests, channelFilter]);
+
+  const statusCounts = useMemo(
+    () => ({
+      all: channelScopedRequests.length,
+      new: channelScopedRequests.filter((q) => q.status === 'new').length,
+      reviewed: channelScopedRequests.filter((q) => q.status === 'reviewed').length,
+      quoted: channelScopedRequests.filter((q) => q.status === 'quoted').length,
+      archived: channelScopedRequests.filter((q) => q.status === 'archived').length,
+    }),
+    [channelScopedRequests]
+  );
+
   const filteredRequests = useMemo(() => {
     const query = searchTerm.trim().toLowerCase();
-    return quoteRequests.filter((req) => {
+    return channelScopedRequests.filter((req) => {
       if (statusFilter !== 'all' && req.status !== statusFilter) return false;
       if (!query) return true;
       return (
@@ -119,7 +164,7 @@ export const MessagesView: React.FC = () => {
         req.selectedItems.some((item) => item.toLowerCase().includes(query))
       );
     });
-  }, [quoteRequests, searchTerm, statusFilter]);
+  }, [channelScopedRequests, searchTerm, statusFilter]);
 
   const totalPages = Math.max(1, Math.ceil(filteredRequests.length / itemsPerPage));
   const safePage = Math.min(currentPage, totalPages);
@@ -130,7 +175,7 @@ export const MessagesView: React.FC = () => {
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchTerm, statusFilter]);
+  }, [searchTerm, statusFilter, channelFilter]);
 
   useEffect(() => {
     if (!selectedMessageId && paginatedRequests.length > 0 && window.innerWidth >= 1024) {
@@ -144,20 +189,18 @@ export const MessagesView: React.FC = () => {
 
   const selectedRequest =
     quoteRequests.find((q) => q.id === selectedMessageId) || null;
-
-  const statusCounts = useMemo(
-    () => ({
-      all: quoteRequests.length,
-      new: quoteRequests.filter((q) => q.status === 'new').length,
-      reviewed: quoteRequests.filter((q) => q.status === 'reviewed').length,
-      quoted: quoteRequests.filter((q) => q.status === 'quoted').length,
-      archived: quoteRequests.filter((q) => q.status === 'archived').length,
-    }),
-    [quoteRequests]
-  );
+  const selectedIsChat = selectedRequest ? isChatInquiry(selectedRequest) : false;
+  const selectedIsAfterHours = selectedRequest ? isAfterHoursChat(selectedRequest) : false;
 
   const blockedCount =
     quoteSettings.blockedEmails.length + quoteSettings.blockedPhones.length;
+  const maxChatsStored = quoteSettings.maxChatsStored ?? DEFAULT_MAX_CHATS_STORED;
+  const chatRetentionDays = quoteSettings.chatRetentionDays ?? DEFAULT_CHAT_RETENTION_DAYS;
+  const autoPruneChats = quoteSettings.autoPruneChats !== false;
+  const archivedChatsCount = useMemo(
+    () => quoteRequests.filter((q) => isChatInquiry(q) && q.status === 'archived').length,
+    [quoteRequests]
+  );
 
   const blockedEntries = useMemo(
     () => [
@@ -176,7 +219,7 @@ export const MessagesView: React.FC = () => {
   );
 
   // Paginate requested items inside detail view so long lists never trigger scrollbars
-  const ITEMS_PER_DETAIL_PAGE = 4;
+  const ITEMS_PER_DETAIL_PAGE = selectedIsChat ? 3 : 4;
   const selectedItemsTotal = selectedRequest?.selectedItems.length || 0;
   const selectedItemsTotalPages = Math.max(
     1,
@@ -248,6 +291,37 @@ export const MessagesView: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-1.5 flex-wrap">
+            {/* Channel Filter (All / Quotes / Chat) */}
+            <div className="flex items-center gap-0.5 p-0.5 bg-slate-100 rounded-lg">
+              {(['all', 'quotes', 'chat'] as const).map((ch) => {
+                const active = channelFilter === ch;
+                const label =
+                  ch === 'all'
+                    ? isPt
+                      ? 'Tudo'
+                      : 'All'
+                    : ch === 'quotes'
+                    ? isPt
+                      ? 'Cotações'
+                      : 'Quotes'
+                    : 'Chat';
+                return (
+                  <button
+                    key={ch}
+                    type="button"
+                    onClick={() => setChannelFilter(ch)}
+                    className={`px-2 py-0.5 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                      active
+                        ? 'bg-white text-slate-900 shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {label} ({channelCounts[ch]})
+                  </button>
+                );
+              })}
+            </div>
+
             {/* Website Intake Toggle */}
             <button
               type="button"
@@ -279,6 +353,26 @@ export const MessagesView: React.FC = () => {
               </span>
             </button>
 
+            {/* Chat Storage & Length Cap Button */}
+            <button
+              type="button"
+              onClick={() => {
+                setCleanupFeedback(null);
+                setIsStorageModalOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer whitespace-nowrap shrink-0 tabular-nums"
+              title={
+                isPt
+                  ? 'Gerir limite de espaço e tamanho do chat na base de dados'
+                  : 'Manage chat database space & length limits'
+              }
+            >
+              <Database className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+              <span>
+                {isPt ? 'Chats' : 'Chats'}: {channelCounts.chat}/{maxChatsStored}
+              </span>
+            </button>
+
             {/* Blocked Senders Button */}
             <button
               type="button"
@@ -296,7 +390,7 @@ export const MessagesView: React.FC = () => {
           </div>
         </div>
 
-        {/* Second Toolbar Row: Segmented Filter + Search */}
+        {/* Second Toolbar Row: Status Filter + Search */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div className="flex items-center gap-1 p-0.5 bg-slate-100 rounded-lg overflow-x-auto">
             {(['all', 'new', 'reviewed', 'quoted', 'archived'] as const).map((key) => {
@@ -326,7 +420,7 @@ export const MessagesView: React.FC = () => {
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder={isPt ? 'Pesquisar...' : 'Search name, ref, item...'}
+              placeholder={isPt ? 'Pesquisar...' : 'Search name, ref, message...'}
               className="w-full pl-8 pr-3 py-1 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
             />
           </div>
@@ -338,8 +432,8 @@ export const MessagesView: React.FC = () => {
               <ShieldAlert className="w-3.5 h-3.5 shrink-0 text-rose-600" />
               <span className="truncate font-medium">
                 {isPt
-                  ? 'Receção de mensagens do website desativada.'
-                  : 'Website message intake is disabled.'}
+                  ? 'Receção de mensagens e chat do website desativada.'
+                  : 'Website message & chat intake is disabled.'}
               </span>
             </div>
             <button
@@ -376,6 +470,8 @@ export const MessagesView: React.FC = () => {
               paginatedRequests.map((req) => {
                 const isSelected = selectedRequest?.id === req.id;
                 const style = getStatusStyle(req.status);
+                const isChat = isChatInquiry(req);
+                const isAfterHours = isAfterHoursChat(req);
                 return (
                   <button
                     key={req.id}
@@ -384,6 +480,8 @@ export const MessagesView: React.FC = () => {
                     className={`w-full h-14 px-3 text-left transition-colors cursor-pointer flex flex-col justify-center shrink-0 ${
                       isSelected
                         ? 'bg-indigo-50/70'
+                        : isAfterHours && req.status === 'new'
+                        ? 'bg-amber-50/40 hover:bg-amber-50/70'
                         : 'bg-white hover:bg-slate-50'
                     }`}
                   >
@@ -412,7 +510,25 @@ export const MessagesView: React.FC = () => {
 
                     <div className="flex items-center justify-between gap-2 mt-0.5 pl-3 text-[11px] text-slate-500 min-w-0">
                       <span className="truncate">
-                        {req.organization || req.referenceId}
+                        {isChat ? (
+                          <>
+                            <span
+                              className={`font-semibold ${
+                                isAfterHours ? 'text-amber-700' : 'text-indigo-700'
+                              }`}
+                            >
+                              {isAfterHours
+                                ? isPt
+                                  ? 'Chat (Fora de Hora)'
+                                  : 'Chat (After-hours)'
+                                : 'Chat'}
+                            </span>
+                            <span aria-hidden="true"> · </span>
+                            <span>{req.notes?.trim() || req.referenceId}</span>
+                          </>
+                        ) : (
+                          req.organization || req.referenceId
+                        )}
                       </span>
                       <span className="text-[10px] font-mono tabular-nums text-slate-400 shrink-0">
                         {formatDateOnly(req.createdAt)}
@@ -468,7 +584,7 @@ export const MessagesView: React.FC = () => {
               </p>
             </div>
           ) : (
-            <div className="flex-1 min-h-0 flex flex-col justify-between overflow-hidden">
+            <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
               {/* Top Action & Sender Header */}
               <div className="px-3.5 py-2.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2 shrink-0">
                 <div className="flex items-center gap-2 min-w-0">
@@ -492,6 +608,16 @@ export const MessagesView: React.FC = () => {
                       )}
                     </div>
                     <div className="text-[11px] text-slate-500 tabular-nums flex items-center gap-1.5 flex-wrap">
+                      <span className="font-semibold text-slate-700">
+                        {selectedIsChat
+                          ? isPt
+                            ? 'Chat do Website'
+                            : 'Website Chat'
+                          : isPt
+                          ? 'Pedido de Cotação'
+                          : 'Quote Request'}
+                      </span>
+                      <span aria-hidden="true">·</span>
                       <span className="font-mono text-indigo-700 font-semibold">
                         {selectedRequest.referenceId}
                       </span>
@@ -501,6 +627,14 @@ export const MessagesView: React.FC = () => {
                       <span className={`font-semibold ${getStatusStyle(selectedRequest.status).textClass}`}>
                         {getStatusStyle(selectedRequest.status).label}
                       </span>
+                      {selectedIsChat && selectedRequest.language && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="uppercase font-medium text-slate-600">
+                            {selectedRequest.language}
+                          </span>
+                        </>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -576,76 +710,134 @@ export const MessagesView: React.FC = () => {
                 </div>
               </div>
 
+              {/* After-Hours Highlight Banner (Offline Queue) */}
+              {selectedIsAfterHours && (
+                <div className="px-3.5 py-1.5 bg-amber-50 border-b border-amber-200 flex items-center gap-2 text-[11px] font-semibold text-amber-800 shrink-0">
+                  <Moon className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                  <span className="truncate">
+                    {isPt
+                      ? 'Fila Offline · Enviado fora do horário de expediente de Pemba'
+                      : 'After-Hours Offline Queue · Submitted while Pemba office was closed'}
+                  </span>
+                </div>
+              )}
+
               {/* Compact Content Area (Zero Nested Boxes, Fits Viewport) */}
               <div className="flex-1 min-h-0 px-3.5 py-3 flex flex-col gap-3 overflow-hidden">
-                {/* Flat Contact & Delivery Info Row */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1.5 text-xs pb-2.5 border-b border-slate-100 shrink-0">
-                  {selectedRequest.email && (
-                    <a
-                      href={`mailto:${selectedRequest.email}`}
-                      className="flex items-center gap-1.5 text-indigo-600 hover:text-indigo-800 font-medium truncate"
-                    >
-                      <Mail className="w-3.5 h-3.5 shrink-0" />
-                      <span className="truncate">{selectedRequest.email}</span>
-                    </a>
-                  )}
-                  {selectedRequest.phone && (
-                    <a
-                      href={`tel:${selectedRequest.phone}`}
-                      className="flex items-center gap-1.5 text-slate-700 hover:text-indigo-700 font-medium tabular-nums truncate"
-                    >
-                      <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                      <span>{selectedRequest.phone}</span>
-                    </a>
-                  )}
-                  {selectedRequest.deliveryFormat && (
-                    <div className="flex items-center gap-1.5 text-slate-700 truncate">
-                      <FileText className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                      <span className="truncate">{selectedRequest.deliveryFormat}</span>
-                    </div>
-                  )}
-                  {selectedRequest.preferredDate && (
-                    <div className="flex items-center gap-1.5 text-slate-700 tabular-nums truncate">
-                      <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                      <span>{formatDateOnly(selectedRequest.preferredDate)}</span>
-                    </div>
-                  )}
-                </div>
-
-                {/* Selected Items (Paginated if > 4 so never overflows) */}
-                <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-                  <div className="flex items-center justify-between gap-2 mb-1.5 shrink-0">
-                    <span className="text-[11px] font-semibold text-slate-500">
-                      {isPt ? 'Itens Solicitados' : 'Requested Items'} ({selectedItemsTotal})
-                    </span>
-                    {selectedItemsTotalPages > 1 && (
-                      <div className="flex items-center gap-1 text-[10px] text-slate-500 tabular-nums">
-                        <span>
-                          {safeItemsPage}/{selectedItemsTotalPages}
-                        </span>
-                        <button
-                          type="button"
-                          disabled={safeItemsPage <= 1}
-                          onClick={() => setSelectedItemsPage((p) => Math.max(1, p - 1))}
-                          className="p-0.5 rounded border border-slate-200 bg-white disabled:opacity-40 cursor-pointer"
-                        >
-                          <ChevronLeft className="w-3 h-3" />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={safeItemsPage >= selectedItemsTotalPages}
-                          onClick={() =>
-                            setSelectedItemsPage((p) => Math.min(selectedItemsTotalPages, p + 1))
-                          }
-                          className="p-0.5 rounded border border-slate-200 bg-white disabled:opacity-40 cursor-pointer"
-                        >
-                          <ChevronRight className="w-3 h-3" />
-                        </button>
+                {/* Flat Contact & Quote Metadata (Only non-empty fields rendered) */}
+                {(selectedRequest.email ||
+                  selectedRequest.phone ||
+                  (!selectedIsChat && selectedRequest.deliveryFormat) ||
+                  selectedRequest.preferredDate) && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1.5 text-xs pb-2.5 border-b border-slate-100 shrink-0">
+                    {selectedRequest.email && (
+                      <a
+                        href={`mailto:${selectedRequest.email}`}
+                        className="flex items-center gap-1.5 text-indigo-600 hover:text-indigo-800 font-medium truncate"
+                      >
+                        <Mail className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">{selectedRequest.email}</span>
+                      </a>
+                    )}
+                    {selectedRequest.phone && (
+                      <a
+                        href={`tel:${selectedRequest.phone}`}
+                        className="flex items-center gap-1.5 text-slate-700 hover:text-indigo-700 font-medium tabular-nums truncate"
+                      >
+                        <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        <span>{selectedRequest.phone}</span>
+                      </a>
+                    )}
+                    {!selectedIsChat && selectedRequest.deliveryFormat && (
+                      <div className="flex items-center gap-1.5 text-slate-700 truncate">
+                        <FileText className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        <span className="truncate">{selectedRequest.deliveryFormat}</span>
+                      </div>
+                    )}
+                    {selectedRequest.preferredDate && (
+                      <div className="flex items-center gap-1.5 text-slate-700 tabular-nums truncate">
+                        <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        <span>{formatDateOnly(selectedRequest.preferredDate)}</span>
                       </div>
                     )}
                   </div>
+                )}
 
-                  {visibleSelectedItems.length > 0 && (
+                {/* For Chat Inquiries: Notes is the Primary Message Body */}
+                {selectedIsChat && selectedRequest.notes?.trim() && (
+                  <div className="pb-2.5 border-b border-slate-100 shrink-0">
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <span className="text-[11px] font-semibold text-slate-500">
+                        {isPt ? 'Mensagem do Visitante' : 'Visitor Chat Message'}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`text-[10px] font-mono tabular-nums ${
+                            selectedRequest.notes.trim().length > CHAT_MAX_NOTE_LENGTH
+                              ? 'text-amber-600 font-semibold'
+                              : 'text-slate-400'
+                          }`}
+                        >
+                          {selectedRequest.notes.trim().length}/{CHAT_MAX_NOTE_LENGTH}
+                        </span>
+                        {selectedRequest.notes.length > 200 && (
+                          <button
+                            type="button"
+                            onClick={() => setFullNotesModalText(selectedRequest.notes || '')}
+                            className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 cursor-pointer"
+                          >
+                            {isPt ? 'Ler tudo' : 'Read full'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <p className="text-xs sm:text-[13px] text-slate-900 bg-slate-50 border border-slate-200/80 rounded-lg px-3 py-2.5 line-clamp-4 leading-relaxed">
+                      {selectedRequest.notes}
+                    </p>
+                  </div>
+                )}
+
+                {/* Selected Items (Hidden completely if empty on chat, paginated if > limit) */}
+                {selectedItemsTotal > 0 && (
+                  <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                    <div className="flex items-center justify-between gap-2 mb-1.5 shrink-0">
+                      <span className="text-[11px] font-semibold text-slate-500">
+                        {selectedIsChat
+                          ? isPt
+                            ? 'Serviços Selecionados no Site'
+                            : 'Selected Site Services'
+                          : isPt
+                          ? 'Itens Solicitados'
+                          : 'Requested Items'}{' '}
+                        ({selectedItemsTotal})
+                      </span>
+                      {selectedItemsTotalPages > 1 && (
+                        <div className="flex items-center gap-1 text-[10px] text-slate-500 tabular-nums">
+                          <span>
+                            {safeItemsPage}/{selectedItemsTotalPages}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={safeItemsPage <= 1}
+                            onClick={() => setSelectedItemsPage((p) => Math.max(1, p - 1))}
+                            className="p-0.5 rounded border border-slate-200 bg-white disabled:opacity-40 cursor-pointer"
+                          >
+                            <ChevronLeft className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={safeItemsPage >= selectedItemsTotalPages}
+                            onClick={() =>
+                              setSelectedItemsPage((p) => Math.min(selectedItemsTotalPages, p + 1))
+                            }
+                            className="p-0.5 rounded border border-slate-200 bg-white disabled:opacity-40 cursor-pointer"
+                          >
+                            <ChevronRight className="w-3 h-3" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
                     <ul className="divide-y divide-slate-100 border-t border-b border-slate-100">
                       {visibleSelectedItems.map((item, idx) => (
                         <li
@@ -657,12 +849,12 @@ export const MessagesView: React.FC = () => {
                         </li>
                       ))}
                     </ul>
-                  )}
-                </div>
+                  </div>
+                )}
 
-                {/* Client Notes (Only shown if provided) */}
-                {selectedRequest.notes?.trim() && (
-                  <div className="pt-2 border-t border-slate-100 shrink-0">
+                {/* Client Notes for Quote Requests (Only shown if provided) */}
+                {!selectedIsChat && selectedRequest.notes?.trim() && (
+                  <div className="pt-1 shrink-0">
                     <div className="flex items-center justify-between gap-2 mb-0.5">
                       <span className="text-[11px] font-semibold text-slate-500">
                         {isPt ? 'Notas' : 'Notes'}
@@ -895,6 +1087,163 @@ export const MessagesView: React.FC = () => {
         </div>
       )}
 
+      {/* Chat Storage & Length Policy Modal */}
+      {isStorageModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="fixed inset-0" onClick={() => setIsStorageModalOpen(false)} />
+          <div className="relative bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-md p-4 z-10">
+            <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
+              <div className="flex items-center gap-2">
+                <Database className="w-4 h-4 text-indigo-600" />
+                <h3 className="text-sm font-bold text-slate-900">
+                  {isPt ? 'Armazenamento e Limite de Chat' : 'Chat Storage & Length Limits'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsStorageModalOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="mt-3 space-y-3 text-xs">
+              {/* Current DB Footprint Summary */}
+              <div className="grid grid-cols-2 gap-2 p-2.5 rounded-xl bg-slate-50 border border-slate-200/80">
+                <div>
+                  <div className="text-[10px] font-semibold text-slate-500 uppercase">
+                    {isPt ? 'Chats na Base de Dados' : 'Chats in Database'}
+                  </div>
+                  <div className="text-sm font-bold text-slate-900 tabular-nums">
+                    {channelCounts.chat} / {maxChatsStored}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-semibold text-slate-500 uppercase">
+                    {isPt ? 'Limite de Texto (Regras)' : 'Length Rule (Enforced)'}
+                  </div>
+                  <div className="text-sm font-bold text-indigo-700 tabular-nums">
+                    {CHAT_MAX_NOTE_LENGTH} {isPt ? 'caracteres · 10 itens' : 'chars · 10 items'}
+                  </div>
+                </div>
+              </div>
+
+              {/* Auto-Prune Toggle */}
+              <div className="flex items-center justify-between gap-3 py-1">
+                <div>
+                  <div className="font-semibold text-slate-800">
+                    {isPt ? 'Limpeza automática na base de dados' : 'Auto-trim old & excess chats'}
+                  </div>
+                  <div className="text-[11px] text-slate-500">
+                    {isPt
+                      ? 'Remove chats antigos/excedentes automaticamente'
+                      : 'Keeps DB compact by pruning older handled chats'}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => updateChatStorageSettings({ autoPruneChats: !autoPruneChats })}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border cursor-pointer shrink-0 ${
+                    autoPruneChats
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      : 'bg-slate-100 text-slate-600 border-slate-200'
+                  }`}
+                >
+                  {autoPruneChats ? (isPt ? 'Ativo' : 'On') : isPt ? 'Desativado' : 'Off'}
+                </button>
+              </div>
+
+              {/* Max Stored & Retention Selectors */}
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    {isPt ? 'Máx. chats guardados' : 'Max chats stored'}
+                  </label>
+                  <select
+                    value={maxChatsStored}
+                    onChange={(e) =>
+                      updateChatStorageSettings({ maxChatsStored: Number(e.target.value) })
+                    }
+                    className="w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-500"
+                  >
+                    {[20, 40, 75, 100].map((val) => (
+                      <option key={val} value={val}>
+                        {val} {isPt ? 'chats' : 'chats'}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    {isPt ? 'Reter chats tratados' : 'Keep handled chats'}
+                  </label>
+                  <select
+                    value={chatRetentionDays}
+                    onChange={(e) =>
+                      updateChatStorageSettings({ chatRetentionDays: Number(e.target.value) })
+                    }
+                    className="w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-500"
+                  >
+                    {[7, 14, 30].map((days) => (
+                      <option key={days} value={days}>
+                        {days} {isPt ? 'dias' : 'days'}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {cleanupFeedback && (
+                <p className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5">
+                  {cleanupFeedback}
+                </p>
+              )}
+
+              {/* One-click DB Cleanup Actions */}
+              <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  disabled={archivedChatsCount === 0}
+                  onClick={() => {
+                    const removed = cleanupOldChats('archived');
+                    setCleanupFeedback(
+                      isPt
+                        ? `${removed} chat(s) arquivado(s) removido(s).`
+                        : `Removed ${removed} archived chat(s) from database.`
+                    );
+                  }}
+                  className="flex-1 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                >
+                  {isPt
+                    ? `Limpar Arquivados (${archivedChatsCount})`
+                    : `Clear Archived (${archivedChatsCount})`}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const removed = cleanupOldChats('excess');
+                    setCleanupFeedback(
+                      removed > 0
+                        ? isPt
+                          ? `${removed} chat(s) antigo(s) removido(s).`
+                          : `Trimmed ${removed} old/excess chat(s) from database.`
+                        : isPt
+                        ? 'Armazenamento já dentro do limite.'
+                        : 'Chat storage is already within limit.'
+                    );
+                  }}
+                  className="flex-1 px-2.5 py-1.5 text-[11px] font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg cursor-pointer"
+                >
+                  {isPt ? 'Compactar Agora' : 'Trim Now'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Full Notes Modal (only if notes exceed preview) */}
       {fullNotesModalText !== null && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
@@ -902,7 +1251,13 @@ export const MessagesView: React.FC = () => {
           <div className="relative bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-md p-4 z-10">
             <div className="flex items-center justify-between pb-2 border-b border-slate-100">
               <h3 className="text-sm font-bold text-slate-900">
-                {isPt ? 'Notas do Cliente' : 'Client Notes'}
+                {selectedIsChat
+                  ? isPt
+                    ? 'Mensagem Completa'
+                    : 'Full Chat Message'
+                  : isPt
+                  ? 'Notas do Cliente'
+                  : 'Client Notes'}
               </h3>
               <button
                 type="button"

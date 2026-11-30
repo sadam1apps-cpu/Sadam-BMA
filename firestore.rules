@@ -6,6 +6,26 @@ service cloud.firestore {
       return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isChatQuoteRequest(data) {
+      return data.referenceId.matches('^STG-CHAT-.*') ||
+        ('deliveryFormat' in data && data.deliveryFormat.matches('^Website Inquiry Chat.*'));
+    }
+
+    function isValidCompactChat(data) {
+      return data.fullName.size() <= 80 &&
+        data.email.size() <= 120 &&
+        (!('organization' in data) || data.organization.size() == 0) &&
+        (!('phone' in data) || data.phone.size() <= 30) &&
+        (!('preferredDate' in data) || data.preferredDate.size() == 0) &&
+        (!('deliveryFormat' in data) || data.deliveryFormat in ['Website Inquiry Chat', 'Website Inquiry Chat (Offline Queue)']) &&
+        ('notes' in data && data.notes is string && data.notes.size() > 0 && data.notes.size() <= 500) &&
+        data.selectedItems.size() <= 10 &&
+        (data.selectedItems.size() == 0 || (data.selectedItems[0] is string && data.selectedItems[0].size() <= 160)) &&
+        (!('language' in data) || data.language.size() <= 10) &&
+        data.status == 'new' &&
+        (!('source' in data) || data.source.size() <= 50);
+    }
+
     function isValidQuoteRequest(data) {
       return data.keys().hasAll(['referenceId', 'fullName', 'email', 'selectedItems', 'status']) &&
         data.keys().hasOnly([
@@ -31,12 +51,18 @@ service cloud.firestore {
 
     function isValidQuoteSettings(data) {
       return data.keys().hasAll(['enabled', 'blockedEmails', 'blockedPhones']) &&
-        data.keys().hasOnly(['enabled', 'blockedEmails', 'blockedPhones', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'enabled', 'blockedEmails', 'blockedPhones',
+          'autoPruneChats', 'maxChatsStored', 'chatRetentionDays', 'updatedAt'
+        ]) &&
         data.enabled is bool &&
         data.blockedEmails is list && data.blockedEmails.size() <= 200 &&
         (data.blockedEmails.size() == 0 || data.blockedEmails[0] is string) &&
         data.blockedPhones is list && data.blockedPhones.size() <= 200 &&
         (data.blockedPhones.size() == 0 || data.blockedPhones[0] is string) &&
+        (!('autoPruneChats' in data) || data.autoPruneChats is bool) &&
+        (!('maxChatsStored' in data) || (data.maxChatsStored is int && data.maxChatsStored >= 10 && data.maxChatsStored <= 200)) &&
+        (!('chatRetentionDays' in data) || (data.chatRetentionDays is int && data.chatRetentionDays >= 1 && data.chatRetentionDays <= 90)) &&
         (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 80));
     }
 
@@ -182,12 +208,13 @@ service cloud.firestore {
       allow delete: if isValidId(movementId);
     }
 
-    // Website Quote Requests (Messages)
+    // Website Quote Requests & Compact Chats (Messages)
     match /quoteRequests/{requestId} {
       allow get: if isValidId(requestId);
       allow list: if true;
       allow create: if isValidId(requestId) &&
         isValidQuoteRequest(request.resource.data) &&
+        (!isChatQuoteRequest(request.resource.data) || isValidCompactChat(request.resource.data)) &&
         isWebsiteIntakeAllowed(request.resource.data);
       allow update: if isValidId(requestId) &&
         isValidQuoteRequest(request.resource.data) &&
@@ -196,7 +223,7 @@ service cloud.firestore {
       allow delete: if isValidId(requestId);
     }
 
-    // Website Messaging Settings (Intake Toggle & Blocked Senders)
+    // Website Messaging Settings (Intake Toggle, Blocked Senders & Chat Storage Limits)
     match /quoteSettings/{settingId} {
       allow get: if settingId == 'websiteIntake';
       allow list: if false;

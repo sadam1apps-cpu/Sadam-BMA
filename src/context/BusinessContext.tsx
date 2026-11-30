@@ -77,6 +77,9 @@ import {
   saveQuoteSettingsToFirestore,
   updateQuoteRequestStatusInFirestore,
   deleteQuoteRequestFromFirestore,
+  deleteQuoteRequestsBatchFromFirestore,
+  DEFAULT_MAX_CHATS_STORED,
+  DEFAULT_CHAT_RETENTION_DAYS,
   seedInitialFirestoreData,
   COLLECTIONS,
 } from '../services/firebaseDb';
@@ -212,6 +215,12 @@ interface BusinessContextType {
   toggleWebsiteMessagesEnabled: () => void;
   blockQuoteSender: (email?: string, phone?: string) => void;
   unblockQuoteSender: (type: 'email' | 'phone', value: string) => void;
+  updateChatStorageSettings: (updates: {
+    autoPruneChats?: boolean;
+    maxChatsStored?: number;
+    chatRetentionDays?: number;
+  }) => void;
+  cleanupOldChats: (mode: 'archived' | 'excess') => number;
   resetDemoData: () => void;
 
   // Computed Metrics
@@ -721,6 +730,9 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     enabled: true,
     blockedEmails: [],
     blockedPhones: [],
+    autoPruneChats: true,
+    maxChatsStored: DEFAULT_MAX_CHATS_STORED,
+    chatRetentionDays: DEFAULT_CHAT_RETENTION_DAYS,
   });
   const quoteSettingsRef = useRef<QuoteSettings>(quoteSettings);
   quoteSettingsRef.current = quoteSettings;
@@ -728,7 +740,66 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [selectedMessageId, setSelectedMessageId] = useState<string | null>(null);
   const knownQuoteRequestIdsRef = useRef<Set<string>>(new Set());
   const alertSyncedQuoteIdsRef = useRef<Set<string>>(new Set());
+  const prunedChatIdsRef = useRef<Set<string>>(new Set());
   const hasInitialQuoteSnapshotRef = useRef<boolean>(false);
+
+  const isChatRecord = (req: QuoteRequest): boolean =>
+    req.referenceId.startsWith('STG-CHAT-') ||
+    (req.deliveryFormat || '').startsWith('Website Inquiry Chat');
+
+  const getPrunableChatIds = (
+    items: QuoteRequest[],
+    settings: QuoteSettings,
+    mode: 'auto' | 'archived' | 'excess'
+  ): string[] => {
+    const chats = items.filter(isChatRecord);
+    if (chats.length === 0) return [];
+
+    if (mode === 'archived') {
+      return chats.filter((c) => c.status === 'archived').map((c) => c.id);
+    }
+
+    const maxStored = Math.min(
+      200,
+      Math.max(10, Math.round(settings.maxChatsStored ?? DEFAULT_MAX_CHATS_STORED))
+    );
+    const retentionDays = Math.min(
+      90,
+      Math.max(1, Math.round(settings.chatRetentionDays ?? DEFAULT_CHAT_RETENTION_DAYS))
+    );
+    const cutoffMs = Date.now() - retentionDays * 86_400_000;
+    const toDelete = new Set<string>();
+
+    // 1. Prune handled (non-'new') chats older than retentionDays
+    for (const chat of chats) {
+      if (chat.status !== 'new') {
+        const createdMs = new Date(chat.createdAt).getTime();
+        if (Number.isFinite(createdMs) && createdMs > 0 && createdMs < cutoffMs) {
+          toDelete.add(chat.id);
+        }
+      }
+    }
+
+    // 2. Enforce maxChatsStored cap (keep 'new' chats first, then newest non-archived chats)
+    const remaining = chats.filter((c) => !toDelete.has(c.id));
+    if (remaining.length > maxStored) {
+      const statusWeight = (status: QuoteRequestStatus): number => {
+        if (status === 'new') return 3;
+        if (status === 'reviewed' || status === 'quoted') return 2;
+        return 1; // 'archived' pruned first
+      };
+      const prioritized = [...remaining].sort((a, b) => {
+        const wDiff = statusWeight(b.status) - statusWeight(a.status);
+        if (wDiff !== 0) return wDiff;
+        return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+      });
+      for (const extra of prioritized.slice(maxStored)) {
+        toDelete.add(extra.id);
+      }
+    }
+
+    return Array.from(toDelete);
+  };
 
   const isQuoteSenderBlocked = (req: QuoteRequest, settings: QuoteSettings): boolean => {
     const email = (req.email || '').trim().toLowerCase();
@@ -1701,12 +1772,26 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
       const unsubQuoteRequests = subscribeToQuoteRequests((items) => {
         if (!isMounted) return;
-        const sorted = [...items].sort(
+        const activeSettings = quoteSettingsRef.current;
+
+        let effectiveItems = items;
+        if (activeSettings.autoPruneChats !== false) {
+          const prunable = getPrunableChatIds(items, activeSettings, 'auto').filter(
+            (id) => !prunedChatIdsRef.current.has(id)
+          );
+          if (prunable.length > 0) {
+            prunable.forEach((id) => prunedChatIdsRef.current.add(id));
+            const pruneSet = new Set(prunable);
+            effectiveItems = items.filter((item) => !pruneSet.has(item.id));
+            deleteQuoteRequestsBatchFromFirestore(prunable).catch(console.error);
+          }
+        }
+
+        const sorted = [...effectiveItems].sort(
           (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
         );
         setRawQuoteRequests(sorted);
 
-        const activeSettings = quoteSettingsRef.current;
         const allowedRequests = sorted.filter((req) => !isQuoteSenderBlocked(req, activeSettings));
 
         const newlyArrivedNewRequests = allowedRequests.filter(
@@ -1727,12 +1812,22 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             for (const req of unsyncedAlerts) {
               const alertId = `alert-qr-${req.id}`;
               if (!existingIds.has(alertId)) {
+                const isChat =
+                  req.referenceId.startsWith('STG-CHAT-') ||
+                  (req.deliveryFormat || '').startsWith('Website Inquiry Chat');
+                const isAfterHours =
+                  req.deliveryFormat === 'Website Inquiry Chat (Offline Queue)';
+                const notesPreview = (req.notes || '').trim();
                 toPrepend.push({
                   id: alertId,
                   type: 'quote_request',
-                  title: `New Website Quote Request: ${req.fullName || req.referenceId}`,
-                  message: `${req.organization ? `${req.organization} • ` : ''}${req.referenceId} (${req.selectedItems.length} item${req.selectedItems.length === 1 ? '' : 's'})`,
-                  severity: 'info',
+                  title: isChat
+                    ? `New Website Chat${isAfterHours ? ' (After-Hours)' : ''}: ${req.fullName || req.referenceId}`
+                    : `New Website Quote Request: ${req.fullName || req.referenceId}`,
+                  message: isChat
+                    ? `${req.referenceId}${notesPreview ? ` — ${notesPreview.slice(0, 90)}${notesPreview.length > 90 ? '…' : ''}` : ''}`
+                    : `${req.organization ? `${req.organization} • ` : ''}${req.referenceId} (${req.selectedItems.length} item${req.selectedItems.length === 1 ? '' : 's'})`,
+                  severity: isAfterHours ? 'warning' : 'info',
                   timestamp: req.createdAt,
                   read: false,
                   actionTarget: { tab: 'messages', id: req.id },
@@ -3259,6 +3354,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     if (!cleanEmail && !cleanPhone) return;
 
     const nextSettings: QuoteSettings = {
+      ...quoteSettings,
       enabled: quoteSettings.enabled,
       blockedEmails: cleanEmail
         ? Array.from(new Set([...quoteSettings.blockedEmails, cleanEmail]))
@@ -3293,6 +3389,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const unblockQuoteSender = (type: 'email' | 'phone', value: string) => {
     const target = value.trim();
     const nextSettings: QuoteSettings = {
+      ...quoteSettings,
       enabled: quoteSettings.enabled,
       blockedEmails:
         type === 'email'
@@ -3309,6 +3406,74 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setQuoteSettings(nextSettings);
     saveQuoteSettingsToFirestore(nextSettings).catch(console.error);
   };
+
+  const applyPrunedChatIds = (idsToDelete: string[]) => {
+    if (idsToDelete.length === 0) return 0;
+    const deleteSet = new Set(idsToDelete);
+    idsToDelete.forEach((id) => prunedChatIdsRef.current.add(id));
+    setRawQuoteRequests((prev) => prev.filter((q) => !deleteSet.has(q.id)));
+    setAlerts((prev) => prev.filter((a) => !deleteSet.has(a.actionTarget?.id || '')));
+    if (selectedMessageId && deleteSet.has(selectedMessageId)) {
+      setSelectedMessageId(null);
+    }
+    if (latestIncomingQuoteRequest && deleteSet.has(latestIncomingQuoteRequest.id)) {
+      setLatestIncomingQuoteRequest(null);
+    }
+    deleteQuoteRequestsBatchFromFirestore(idsToDelete).catch(console.error);
+    return idsToDelete.length;
+  };
+
+  const updateChatStorageSettings = (updates: {
+    autoPruneChats?: boolean;
+    maxChatsStored?: number;
+    chatRetentionDays?: number;
+  }) => {
+    const nextSettings: QuoteSettings = {
+      ...quoteSettings,
+      autoPruneChats:
+        updates.autoPruneChats !== undefined
+          ? updates.autoPruneChats
+          : quoteSettings.autoPruneChats !== false,
+      maxChatsStored:
+        updates.maxChatsStored !== undefined
+          ? Math.min(200, Math.max(10, Math.round(updates.maxChatsStored)))
+          : quoteSettings.maxChatsStored ?? DEFAULT_MAX_CHATS_STORED,
+      chatRetentionDays:
+        updates.chatRetentionDays !== undefined
+          ? Math.min(90, Math.max(1, Math.round(updates.chatRetentionDays)))
+          : quoteSettings.chatRetentionDays ?? DEFAULT_CHAT_RETENTION_DAYS,
+      updatedAt: new Date().toISOString(),
+    };
+
+    quoteSettingsRef.current = nextSettings;
+    setQuoteSettings(nextSettings);
+    saveQuoteSettingsToFirestore(nextSettings).catch(console.error);
+
+    if (nextSettings.autoPruneChats !== false) {
+      const prunable = getPrunableChatIds(rawQuoteRequests, nextSettings, 'auto');
+      applyPrunedChatIds(prunable);
+    }
+  };
+
+  const cleanupOldChats = (mode: 'archived' | 'excess'): number => {
+    const idsToDelete = getPrunableChatIds(rawQuoteRequests, quoteSettings, mode);
+    return applyPrunedChatIds(idsToDelete);
+  };
+
+  useEffect(() => {
+    if (quoteSettings.autoPruneChats === false || rawQuoteRequests.length === 0) return;
+    const prunable = getPrunableChatIds(rawQuoteRequests, quoteSettings, 'auto').filter(
+      (id) => !prunedChatIdsRef.current.has(id)
+    );
+    if (prunable.length > 0) {
+      applyPrunedChatIds(prunable);
+    }
+  }, [
+    rawQuoteRequests,
+    quoteSettings.autoPruneChats,
+    quoteSettings.maxChatsStored,
+    quoteSettings.chatRetentionDays,
+  ]);
 
   const resetDemoData = () => {
     setProfile(initialBusinessProfile);
@@ -3432,6 +3597,8 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         toggleWebsiteMessagesEnabled,
         blockQuoteSender,
         unblockQuoteSender,
+        updateChatStorageSettings,
+        cleanupOldChats,
         resetDemoData,
         todaySalesTotal,
         todayExpensesTotal,

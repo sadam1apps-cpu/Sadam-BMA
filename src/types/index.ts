@@ -180,6 +180,9 @@ export interface QuoteSettings {
   enabled: boolean;
   blockedEmails: string[];
   blockedPhones: string[];
+  autoPruneChats?: boolean;
+  maxChatsStored?: number;
+  chatRetentionDays?: number;
   updatedAt?: string;
 }
 

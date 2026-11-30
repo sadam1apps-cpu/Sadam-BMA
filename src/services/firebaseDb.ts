@@ -640,6 +640,10 @@ export function subscribeToQuoteRequests(
   );
 }
 
+export const CHAT_MAX_NOTE_LENGTH = 500;
+export const DEFAULT_MAX_CHATS_STORED = 40;
+export const DEFAULT_CHAT_RETENTION_DAYS = 14;
+
 export async function updateQuoteRequestStatusInFirestore(
   requestId: string,
   status: QuoteRequestStatus
@@ -661,6 +665,23 @@ export async function deleteQuoteRequestFromFirestore(requestId: string): Promis
   }
 }
 
+export async function deleteQuoteRequestsBatchFromFirestore(requestIds: string[]): Promise<void> {
+  if (!requestIds.length) return;
+  try {
+    const CHUNK_SIZE = 400;
+    for (let i = 0; i < requestIds.length; i += CHUNK_SIZE) {
+      const chunk = requestIds.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      for (const id of chunk) {
+        batch.delete(doc(db, COLLECTIONS.QUOTE_REQUESTS, id));
+      }
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `${COLLECTIONS.QUOTE_REQUESTS}/batch-prune`);
+  }
+}
+
 export function subscribeToQuoteSettings(
   onUpdate: (settings: QuoteSettings) => void
 ): Unsubscribe {
@@ -670,6 +691,8 @@ export function subscribeToQuoteSettings(
     (docSnap) => {
       if (docSnap.exists()) {
         const data = docSnap.data() as Record<string, any>;
+        const rawMax = Number(data.maxChatsStored);
+        const rawDays = Number(data.chatRetentionDays);
         onUpdate({
           enabled: data.enabled !== false,
           blockedEmails: Array.isArray(data.blockedEmails)
@@ -678,6 +701,15 @@ export function subscribeToQuoteSettings(
           blockedPhones: Array.isArray(data.blockedPhones)
             ? data.blockedPhones.map((p: any) => String(p).trim()).filter(Boolean)
             : [],
+          autoPruneChats: data.autoPruneChats !== false,
+          maxChatsStored:
+            Number.isFinite(rawMax) && rawMax >= 10 && rawMax <= 200
+              ? Math.round(rawMax)
+              : DEFAULT_MAX_CHATS_STORED,
+          chatRetentionDays:
+            Number.isFinite(rawDays) && rawDays >= 1 && rawDays <= 90
+              ? Math.round(rawDays)
+              : DEFAULT_CHAT_RETENTION_DAYS,
           updatedAt: data.updatedAt ? String(data.updatedAt) : undefined,
         });
       } else {
@@ -685,6 +717,9 @@ export function subscribeToQuoteSettings(
           enabled: true,
           blockedEmails: [],
           blockedPhones: [],
+          autoPruneChats: true,
+          maxChatsStored: DEFAULT_MAX_CHATS_STORED,
+          chatRetentionDays: DEFAULT_CHAT_RETENTION_DAYS,
         });
       }
     },
@@ -699,6 +734,8 @@ export async function saveQuoteSettingsToFirestore(
 ): Promise<void> {
   const path = `${COLLECTIONS.QUOTE_SETTINGS}/websiteIntake`;
   try {
+    const maxChats = Number(settings.maxChatsStored);
+    const retentionDays = Number(settings.chatRetentionDays);
     const cleaned = cleanForFirestore({
       enabled: Boolean(settings.enabled),
       blockedEmails: Array.from(
@@ -707,6 +744,15 @@ export async function saveQuoteSettingsToFirestore(
       blockedPhones: Array.from(
         new Set(settings.blockedPhones.map((p) => p.trim()).filter(Boolean))
       ).slice(0, 200),
+      autoPruneChats: settings.autoPruneChats !== false,
+      maxChatsStored:
+        Number.isFinite(maxChats) && maxChats >= 10 && maxChats <= 200
+          ? Math.round(maxChats)
+          : DEFAULT_MAX_CHATS_STORED,
+      chatRetentionDays:
+        Number.isFinite(retentionDays) && retentionDays >= 1 && retentionDays <= 90
+          ? Math.round(retentionDays)
+          : DEFAULT_CHAT_RETENTION_DAYS,
       updatedAt: new Date().toISOString(),
     });
     await setDoc(doc(db, COLLECTIONS.QUOTE_SETTINGS, 'websiteIntake'), cleaned);
@@ -714,5 +760,6 @@ export async function saveQuoteSettingsToFirestore(
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
+
 
 

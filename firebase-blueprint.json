@@ -259,7 +259,7 @@
     },
     "QuoteRequest": {
       "title": "QuoteRequest",
-      "description": "Website quote / proposal request submitted from external stech-global-website",
+      "description": "Website quote / proposal request or compact website chat inquiry (STG-CHAT-*) submitted from external stech-global-website",
       "type": "object",
       "properties": {
         "referenceId": { "type": "string", "maxLength": 80 },
@@ -269,7 +269,7 @@
         "phone": { "type": "string", "maxLength": 60 },
         "deliveryFormat": { "type": "string", "maxLength": 100 },
         "preferredDate": { "type": "string", "maxLength": 40 },
-        "notes": { "type": "string", "maxLength": 3000 },
+        "notes": { "type": "string", "maxLength": 3000, "description": "Up to 500 chars enforced for STG-CHAT-* website chats; up to 3000 chars for full quote requests" },
         "selectedItems": { "type": "array" },
         "language": { "type": "string", "maxLength": 20 },
         "status": { "type": "string", "maxLength": 40 },
@@ -280,12 +280,15 @@
     },
     "QuoteSettings": {
       "title": "QuoteSettings",
-      "description": "Controls whether website quote request submissions are enabled and lists blocked online senders",
+      "description": "Controls whether website quote/chat submissions are enabled, lists blocked online senders, and configures compact chat DB retention limits",
       "type": "object",
       "properties": {
-        "enabled": { "type": "boolean", "description": "Whether receiving quote requests from the website is enabled" },
+        "enabled": { "type": "boolean", "description": "Whether receiving quote requests and chats from the website is enabled" },
         "blockedEmails": { "type": "array", "description": "Blocked sender email addresses or @domains" },
         "blockedPhones": { "type": "array", "description": "Blocked sender phone numbers" },
+        "autoPruneChats": { "type": "boolean", "description": "Automatically prune old or excess website chats from Firestore" },
+        "maxChatsStored": { "type": "integer", "description": "Maximum number of website chat documents retained in Firestore (10-200)" },
+        "chatRetentionDays": { "type": "integer", "description": "Days to retain handled/archived website chats before pruning (1-90)" },
         "updatedAt": { "type": "string", "maxLength": 80 }
       },
       "required": ["enabled", "blockedEmails", "blockedPhones"]
