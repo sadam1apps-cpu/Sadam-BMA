@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { useBusiness } from '../../context/BusinessContext';
 import { BankDetail, Quotation, Sale } from '../../types';
 import {
@@ -69,6 +69,8 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
   const [selectedItems, setSelectedItems] = useState<
     Array<{
       productId: string;
+      productName?: string;
+      isCustom?: boolean;
       quantity: number;
       unitPrice: number;
     }>
@@ -77,6 +79,12 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
   // Search, Scanner & Catalog - matching NewSaleModal standard
   const [productSearchTerm, setProductSearchTerm] = useState<string>('');
   const [isCatalogExpanded, setIsCatalogExpanded] = useState<boolean>(false);
+  const [isCustomItemOpen, setIsCustomItemOpen] = useState<boolean>(false);
+  const [customItemName, setCustomItemName] = useState<string>('');
+  const [customItemQty, setCustomItemQty] = useState<string>('1');
+  const [customItemPrice, setCustomItemPrice] = useState<string>('');
+  const customNameInputRef = useRef<HTMLInputElement | null>(null);
+  const customPriceInputRef = useRef<HTMLInputElement | null>(null);
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [isBarcodeScannerOpen, setIsBarcodeScannerOpen] = useState(false);
   const [quickBarcodeInput, setQuickBarcodeInput] = useState('');
@@ -172,6 +180,48 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
     }
   };
 
+  // Add Custom (non-catalog) Item directly to Quotation
+  const handleAddCustomItem = () => {
+    const cleanName = customItemName.trim();
+    if (!cleanName) return;
+    const qty = Math.max(1, parseInt(customItemQty, 10) || 1);
+    const price = Math.max(0, parseFloat(customItemPrice) || 0);
+
+    setSelectedItems((prev) => [
+      ...prev,
+      {
+        productId: `custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        productName: cleanName,
+        isCustom: true,
+        quantity: qty,
+        unitPrice: price,
+      },
+    ]);
+    setCustomItemName('');
+    setCustomItemQty('1');
+    setCustomItemPrice('');
+    setErrorMsg('');
+    requestAnimationFrame(() => customNameInputRef.current?.focus());
+  };
+
+  const handleStartCustomFromSearch = (term: string) => {
+    const clean = term.trim();
+    if (!clean) return;
+    setIsCatalogExpanded(false);
+    setIsCustomItemOpen(true);
+    setCustomItemName(clean);
+    setCustomItemQty('1');
+    setCustomItemPrice('');
+    setProductSearchTerm('');
+    requestAnimationFrame(() => customPriceInputRef.current?.focus());
+  };
+
+  const handleUpdateCustomName = (index: number, name: string) => {
+    setSelectedItems((prev) =>
+      prev.map((item, idx) => (idx === index ? { ...item, productName: name } : item))
+    );
+  };
+
   // Barcode / SKU scan matching NewSaleModal standard
   const handleBarcodeScannedOrEntered = (code: string) => {
     const cleanCode = code.trim();
@@ -213,7 +263,7 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
 
   const handleUpdatePrice = (index: number, unitPrice: number) => {
     setSelectedItems((prev) =>
-      prev.map((item, idx) => (idx === index ? { ...item, unitPrice } : item))
+      prev.map((item, idx) => (idx === index ? { ...item, unitPrice: Math.max(0, unitPrice) } : item))
     );
   };
 
@@ -296,11 +346,20 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
     validUntilDate.setDate(validUntilDate.getDate() + validDays);
     const validUntil = validUntilDate.toISOString().slice(0, 10);
 
+    if (selectedItems.some((item) => item.isCustom && !item.productName?.trim())) {
+      setErrorMsg(
+        language === 'pt'
+          ? 'Informe o nome de todos os itens manuais.'
+          : 'Please enter a name for every custom item.'
+      );
+      return;
+    }
+
     const quoteItems = selectedItems.map((item) => {
       const prod = products.find((p) => p.id === item.productId);
       return {
         productId: item.productId,
-        productName: prod?.name || (language === 'pt' ? 'Artigo' : 'Item'),
+        productName: item.productName?.trim() || prod?.name || (language === 'pt' ? 'Artigo' : 'Item'),
         quantity: item.quantity,
         unitPrice: item.unitPrice,
         subtotal: item.quantity * item.unitPrice,
@@ -351,6 +410,10 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
     setShowWalkInDetails(false);
     setSelectedItems([]);
     setProductSearchTerm('');
+    setIsCustomItemOpen(false);
+    setCustomItemName('');
+    setCustomItemQty('1');
+    setCustomItemPrice('');
     setIncludeBankDetails(false);
     setSelectedBankIds([]);
     setErrorMsg('');
@@ -1245,9 +1308,9 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
 
                 {/* Product Quick-Search & Compact Catalog (Standard from NewSaleModal) */}
                 <div className="bg-slate-50 p-2 sm:p-2.5 rounded-xl border border-slate-200 shrink-0 space-y-2">
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-1.5">
                     {/* Search Input */}
-                    <div className="relative flex-1">
+                    <div className="relative flex-1 min-w-0">
                       <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
                       <input
                         type="text"
@@ -1266,6 +1329,8 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
                               });
                               setTimeout(() => setScanNotification(null), 2500);
                               setProductSearchTerm('');
+                            } else if (productSearchTerm.trim()) {
+                              handleStartCustomFromSearch(productSearchTerm);
                             }
                           }
                         }}
@@ -1282,11 +1347,45 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
                       )}
                     </div>
 
+                    {/* Custom (Non-Catalog) Item Toggle */}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsCustomItemOpen((prev) => {
+                          const next = !prev;
+                          if (next) {
+                            setIsCatalogExpanded(false);
+                            requestAnimationFrame(() => customNameInputRef.current?.focus());
+                          }
+                          return next;
+                        });
+                      }}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-all shrink-0 whitespace-nowrap cursor-pointer ${
+                        isCustomItemOpen
+                          ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
+                          : 'bg-white hover:bg-indigo-50 text-indigo-700 border-indigo-200'
+                      }`}
+                      title={
+                        language === 'pt'
+                          ? 'Adicionar item fora do catálogo'
+                          : 'Add custom item not in catalog'
+                      }
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>{language === 'pt' ? 'Manual' : 'Custom'}</span>
+                    </button>
+
                     {/* Catalog Toggle button */}
                     <button
                       type="button"
-                      onClick={() => setIsCatalogExpanded((prev) => !prev)}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-all shrink-0 cursor-pointer ${
+                      onClick={() => {
+                        setIsCatalogExpanded((prev) => {
+                          const next = !prev;
+                          if (next) setIsCustomItemOpen(false);
+                          return next;
+                        });
+                      }}
+                      className={`inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-all shrink-0 whitespace-nowrap cursor-pointer ${
                         isCatalogExpanded
                           ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
                           : 'bg-white hover:bg-slate-100 text-slate-700 border-slate-300'
@@ -1295,22 +1394,100 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
                     >
                       <Layers className="w-3.5 h-3.5" />
                       <span className="hidden sm:inline">{t.browseCatalog}</span>
-                      <span className="sm:hidden">{t.browseCatalog}</span>
                       <span className="text-[10px] opacity-80">({products.length})</span>
                       {isCatalogExpanded ? (
-                        <ChevronUp className="w-3 h-3 ml-0.5" />
+                        <ChevronUp className="w-3 h-3" />
                       ) : (
-                        <ChevronDown className="w-3 h-3 ml-0.5" />
+                        <ChevronDown className="w-3 h-3" />
                       )}
                     </button>
                   </div>
+
+                  {/* Compact Inline Custom Item Row (Only when toggled open) */}
+                  {isCustomItemOpen && (
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 pt-1.5 border-t border-slate-200 animate-fadeIn">
+                      <input
+                        ref={customNameInputRef}
+                        type="text"
+                        value={customItemName}
+                        onChange={(e) => setCustomItemName(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleAddCustomItem();
+                          }
+                        }}
+                        placeholder={
+                          language === 'pt' ? 'Nome do item ou serviço...' : 'Item or service name...'
+                        }
+                        className="w-full sm:flex-1 min-w-0 px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-indigo-500 font-medium"
+                      />
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <input
+                          type="number"
+                          min="1"
+                          value={customItemQty}
+                          onChange={(e) => setCustomItemQty(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleAddCustomItem();
+                            }
+                          }}
+                          aria-label={t.qty}
+                          title={t.qty}
+                          className="w-14 px-2 py-1.5 text-xs text-center font-semibold bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                        />
+                        <div className="inline-flex items-center flex-1 sm:flex-initial sm:w-28 bg-white border border-slate-300 rounded-lg px-2 py-1.5 focus-within:ring-1 focus-within:ring-indigo-500">
+                          <span className="text-[10px] text-slate-400 mr-1 shrink-0 select-none">
+                            {profile.currency}
+                          </span>
+                          <input
+                            ref={customPriceInputRef}
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            value={customItemPrice}
+                            onChange={(e) => setCustomItemPrice(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                handleAddCustomItem();
+                              }
+                            }}
+                            placeholder="0.00"
+                            aria-label={t.price}
+                            className="w-full min-w-0 text-xs text-right font-semibold bg-transparent text-slate-900 placeholder:text-slate-400 focus:outline-none"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleAddCustomItem}
+                          disabled={!customItemName.trim()}
+                          className="px-2.5 py-1.5 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white rounded-lg text-xs font-bold transition-colors cursor-pointer disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+                        >
+                          {language === 'pt' ? 'Adicionar' : 'Add'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                   {/* Instant Search Results Tray (when actively searching) */}
                   {productSearchTerm.trim().length > 0 && (
                     <div className="bg-white rounded-xl border border-indigo-200 shadow-sm max-h-40 overflow-y-auto divide-y divide-slate-100 animate-fadeIn no-scrollbar">
                       {filteredProducts.length === 0 ? (
-                        <div className="p-3 text-center text-xs text-slate-500">
-                          {language === 'pt' ? 'Nenhum produto encontrado com' : 'No products found matching'} &ldquo;{productSearchTerm}&rdquo;
+                        <div className="p-2.5 flex items-center justify-between gap-2 text-xs text-slate-500">
+                          <span className="truncate">
+                            {language === 'pt' ? 'Não encontrado:' : 'No match:'} &ldquo;{productSearchTerm.trim()}&rdquo;
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleStartCustomFromSearch(productSearchTerm)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 bg-indigo-600 hover:bg-indigo-500 text-white rounded-md text-[11px] font-bold transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+                          >
+                            <Plus className="w-3 h-3" />
+                            <span>{language === 'pt' ? 'Adicionar manual' : 'Add custom'}</span>
+                          </button>
                         </div>
                       ) : (
                         filteredProducts.map((prod) => (
@@ -1458,22 +1635,40 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
                       </div>
                     ) : (
                       selectedItems.map((item, idx) => {
-                        const prod = products.find((p) => p.id === item.productId)!;
+                        const prod = products.find((p) => p.id === item.productId);
+                        const isCustom = Boolean(item.isCustom || !prod);
                         const lineTotal = item.quantity * item.unitPrice;
 
                         return (
                           <div
-                            key={idx}
+                            key={item.productId || idx}
                             className="bg-slate-50/80 hover:bg-slate-100/80 border border-slate-200/80 rounded-xl p-2 transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-1.5"
                           >
                             {/* Product Info */}
                             <div className="min-w-0 flex-1">
-                              <span className="text-xs font-bold text-slate-900 truncate block">
-                                {prod?.name || (language === 'pt' ? 'Artigo' : 'Item')}
-                              </span>
-                              <div className="text-[10px] text-slate-500 font-mono truncate">
-                                SKU: {prod?.sku} • Stock: {prod?.stock || 0} {prod?.unit || ''}
-                              </div>
+                              {isCustom ? (
+                                <>
+                                  <input
+                                    type="text"
+                                    value={item.productName ?? ''}
+                                    onChange={(e) => handleUpdateCustomName(idx, e.target.value)}
+                                    placeholder={language === 'pt' ? 'Nome do item' : 'Item name'}
+                                    className="w-full text-xs font-bold text-slate-900 bg-transparent hover:bg-white focus:bg-white border border-transparent focus:border-indigo-400 rounded px-1 -mx-1 py-0 focus:outline-none truncate"
+                                  />
+                                  <div className="text-[10px] text-slate-500 truncate">
+                                    {language === 'pt' ? 'Item manual' : 'Custom item'}
+                                  </div>
+                                </>
+                              ) : (
+                                <>
+                                  <span className="text-xs font-bold text-slate-900 truncate block">
+                                    {prod?.name || (language === 'pt' ? 'Artigo' : 'Item')}
+                                  </span>
+                                  <div className="text-[10px] text-slate-500 font-mono truncate">
+                                    SKU: {prod?.sku} • Stock: {prod?.stock || 0} {prod?.unit || ''}
+                                  </div>
+                                </>
+                              )}
                             </div>
 
                             {/* Stepper, Price, Subtotal, Delete */}
