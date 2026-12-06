@@ -15,6 +15,7 @@ import { Loan, LoanStatus } from '../../types';
 import {
   formatMoneyCompact,
   getDaysUntilDue,
+  getLoanInterestBreakdown,
   getTodayDateString,
   roundMoney,
 } from '../../utils/loanMath';
@@ -81,17 +82,20 @@ export const LendingView: React.FC = () => {
     let overdue = 0;
     let paid = 0;
     let activePrincipal = 0;
-    let activeInterest = 0;
+    let earnedInterest = 0;
+    let pendingInterest = 0;
     let totalRepaid = 0;
     let totalBalance = 0;
 
     for (const l of loans) {
       totalRepaid += l.amountPaid;
+      const ib = getLoanInterestBreakdown(l);
+      earnedInterest += ib.earnedInterest;
+      pendingInterest += ib.pendingInterest;
       if (l.status === 'paid') {
         paid += 1;
       } else {
         activePrincipal += l.principal;
-        activeInterest += l.interestAmount;
         totalBalance += l.balance;
         if (l.status === 'overdue') overdue += 1;
         else if (l.status === 'due_soon') dueSoon += 1;
@@ -106,7 +110,8 @@ export const LendingView: React.FC = () => {
       overdue,
       paid,
       activePrincipal: roundMoney(activePrincipal),
-      activeInterest: roundMoney(activeInterest),
+      earnedInterest: roundMoney(earnedInterest),
+      pendingInterest: roundMoney(pendingInterest),
       totalRepaid: roundMoney(totalRepaid),
       totalBalance: roundMoney(totalBalance),
     };
@@ -319,11 +324,16 @@ export const LendingView: React.FC = () => {
           </div>
           <div className="px-3 py-2 sm:border-r border-b sm:border-b-0 border-slate-200/80 min-w-0">
             <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 truncate">
-              {isPt ? 'Juro Previsto' : 'Expected Interest'}
+              {isPt ? 'Juro Ganho' : 'Interest Earned'}
             </div>
-            <div className="text-xs sm:text-sm font-bold text-indigo-700 tabular-nums truncate mt-0.5">
-              {formatMoneyCompact(counts.activeInterest, currency)}
+            <div className="text-xs sm:text-sm font-bold text-emerald-700 tabular-nums truncate mt-0.5">
+              {formatMoneyCompact(counts.earnedInterest, currency)}
             </div>
+            {counts.pendingInterest > 0 && (
+              <div className="text-[10px] text-indigo-600 tabular-nums truncate">
+                +{formatMoneyCompact(counts.pendingInterest, currency)} {isPt ? 'pendente' : 'pending'}
+              </div>
+            )}
           </div>
           <div className="px-3 py-2 border-r border-slate-200/80 min-w-0">
             <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 truncate">
@@ -409,20 +419,22 @@ export const LendingView: React.FC = () => {
                 <table className="w-full table-fixed border-collapse text-left">
                   <thead>
                     <tr className="h-[34px] border-b border-slate-200 bg-slate-50/60 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
-                      <th className="px-3 w-[25%]">{isPt ? 'Mutuário' : 'Borrower'}</th>
-                      <th className="px-2 w-[13%] text-right">{isPt ? 'Principal' : 'Principal'}</th>
-                      <th className="px-2 w-[12%] text-right">{isPt ? 'Total' : 'Total Due'}</th>
-                      <th className="px-2 w-[11%] text-right">{isPt ? 'Pago' : 'Repaid'}</th>
-                      <th className="px-2 w-[12%] text-right">{isPt ? 'Saldo' : 'Balance'}</th>
-                      <th className="px-2 w-[11%]">{isPt ? 'Vence' : 'Due'}</th>
+                      <th className="px-3 w-[21%]">{isPt ? 'Mutuário' : 'Borrower'}</th>
+                      <th className="px-2 w-[11%] text-right">{isPt ? 'Principal' : 'Principal'}</th>
+                      <th className="px-2 w-[12%] text-right">{isPt ? 'Juro' : 'Interest'}</th>
+                      <th className="px-2 w-[10%] text-right">{isPt ? 'Total' : 'Total Due'}</th>
+                      <th className="px-2 w-[10%] text-right">{isPt ? 'Pago' : 'Repaid'}</th>
+                      <th className="px-2 w-[11%] text-right">{isPt ? 'Saldo' : 'Balance'}</th>
+                      <th className="px-2 w-[10%]">{isPt ? 'Vence' : 'Due'}</th>
                       <th className="px-2 w-[7%]">{isPt ? 'Estado' : 'Status'}</th>
-                      <th className="px-3 w-[9%] text-right">{isPt ? 'Ações' : 'Actions'}</th>
+                      <th className="px-3 w-[8%] text-right">{isPt ? 'Ações' : 'Actions'}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 text-xs">
                     {visibleLoans.map((loan) => {
                       const due = renderDueText(loan);
                       const st = renderStatusText(loan.status);
+                      const ib = getLoanInterestBreakdown(loan);
                       const rateMeta =
                         loan.interestType === 'monthly'
                           ? `${loan.interestRate}%/m × ${loan.termMonths || 1}`
@@ -452,7 +464,31 @@ export const LendingView: React.FC = () => {
                               {formatMoneyCompact(loan.principal, currency)}
                             </div>
                             <div className="text-[10px] text-slate-400 truncate">
-                              +{rateMeta}
+                              {rateMeta}
+                            </div>
+                          </td>
+                          <td className="px-2 text-right tabular-nums">
+                            <div
+                              className={`font-semibold truncate ${
+                                loan.status === 'paid' ? 'text-emerald-700' : 'text-indigo-700'
+                              }`}
+                            >
+                              +{formatMoneyCompact(ib.totalInterest, currency)}
+                            </div>
+                            <div
+                              className={`text-[10px] truncate ${
+                                ib.earnedInterest > 0 ? 'text-emerald-600' : 'text-slate-400'
+                              }`}
+                            >
+                              {loan.status === 'paid'
+                                ? isPt
+                                  ? 'Ganho'
+                                  : 'Earned'
+                                : ib.earnedInterest > 0
+                                ? `${formatMoneyCompact(ib.earnedInterest, currency)} ${isPt ? 'ganho' : 'earned'}`
+                                : isPt
+                                ? 'Pendente'
+                                : 'Pending'}
                             </div>
                           </td>
                           <td className="px-2 text-right font-medium text-slate-900 tabular-nums truncate">
@@ -527,10 +563,7 @@ export const LendingView: React.FC = () => {
                 {visibleLoans.map((loan) => {
                   const due = renderDueText(loan);
                   const st = renderStatusText(loan.status);
-                  const rateMeta =
-                    loan.interestType === 'monthly'
-                      ? `${loan.interestRate}%/m`
-                      : `${loan.interestRate}%`;
+                  const ib = getLoanInterestBreakdown(loan);
                   const rowBg =
                     loan.status === 'overdue'
                       ? 'bg-rose-50/35'
@@ -552,8 +585,14 @@ export const LendingView: React.FC = () => {
                           <span className={`text-[10px] shrink-0 ${st.cls}`}>{st.label}</span>
                         </div>
                         <div className="text-[10px] text-slate-500 truncate tabular-nums mt-0.5">
-                          {formatMoneyCompact(loan.principal, currency)} (+{rateMeta}) · {loan.dueDate}{' '}
-                          <span className={due.cls}>({due.text})</span>
+                          <span className={ib.earnedInterest > 0 ? 'text-emerald-700 font-medium' : 'text-indigo-600 font-medium'}>
+                            {loan.status === 'paid'
+                              ? `+${formatMoneyCompact(ib.totalInterest, currency)} ${isPt ? 'ganho' : 'earned'}`
+                              : ib.earnedInterest > 0
+                              ? `${formatMoneyCompact(ib.earnedInterest, currency)}/${formatMoneyCompact(ib.totalInterest, currency)} ${isPt ? 'juro' : 'int'}`
+                              : `+${formatMoneyCompact(ib.totalInterest, currency)} ${isPt ? 'juro' : 'int'}`}
+                          </span>{' '}
+                          · {loan.dueDate} <span className={due.cls}>({due.text})</span>
                         </div>
                       </div>
 
