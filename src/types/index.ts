@@ -15,6 +15,8 @@ export interface RolePermissions {
   canManageInventory: boolean;
   canManageEmployees: boolean;
   canViewBankBalances: boolean;
+  canViewLoans: boolean;
+  canManageLoans: boolean;
   canRecordSales: boolean;
   canRecordExpenses: boolean;
   canGiveDiscounts: boolean;
@@ -339,6 +341,16 @@ export const PERMISSION_METADATA: Record<
     description: 'Access physical cash drawer balances, bank accounts, and transfers.',
     category: 'financial',
   },
+  canViewLoans: {
+    label: 'View Loans & Interest',
+    description: 'Access the Loans menu, dashboard summary, and due-date alerts.',
+    category: 'financial',
+  },
+  canManageLoans: {
+    label: 'Manage Loans & Payments',
+    description: 'Create, edit, delete loans and record or remove repayments.',
+    category: 'financial',
+  },
   canRecordSales: {
     label: 'Process POS Sales',
     description: 'Create new invoices, process customer checkouts, and print receipts.',
@@ -394,6 +406,8 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, RolePermissions> = {
     canManageInventory: true,
     canManageEmployees: true,
     canViewBankBalances: true,
+    canViewLoans: true,
+    canManageLoans: true,
     canRecordSales: true,
     canRecordExpenses: true,
     canGiveDiscounts: true,
@@ -408,6 +422,8 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, RolePermissions> = {
     canManageInventory: true,
     canManageEmployees: false,
     canViewBankBalances: false,
+    canViewLoans: false,
+    canManageLoans: false,
     canRecordSales: false,
     canRecordExpenses: false,
     canGiveDiscounts: false,
@@ -422,6 +438,8 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, RolePermissions> = {
     canManageInventory: true,
     canManageEmployees: true,
     canViewBankBalances: true,
+    canViewLoans: false,
+    canManageLoans: false,
     canRecordSales: true,
     canRecordExpenses: true,
     canGiveDiscounts: true,
@@ -436,6 +454,8 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, RolePermissions> = {
     canManageInventory: false,
     canManageEmployees: false,
     canViewBankBalances: false,
+    canViewLoans: false,
+    canManageLoans: false,
     canRecordSales: true,
     canRecordExpenses: false,
     canGiveDiscounts: true,
@@ -450,6 +470,8 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, RolePermissions> = {
     canManageInventory: true,
     canManageEmployees: false,
     canViewBankBalances: false,
+    canViewLoans: false,
+    canManageLoans: false,
     canRecordSales: false,
     canRecordExpenses: false,
     canGiveDiscounts: false,

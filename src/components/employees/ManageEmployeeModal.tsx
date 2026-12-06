@@ -54,6 +54,7 @@ export const ManageEmployeeModal: React.FC<ManageEmployeeModalProps> = ({
   if (currentUser?.role === 'owner') {
     availableRoles.push(
       { value: 'owner', label: 'Store Owner (Super Admin)' },
+      { value: 'technical_support', label: 'Technical Support (Database & IT)' },
       { value: 'manager', label: 'Duty Manager' },
       { value: 'cashier', label: 'POS Cashier' },
       { value: 'inventory_clerk', label: 'Inventory Clerk' }
@@ -177,22 +178,31 @@ export const ManageEmployeeModal: React.FC<ManageEmployeeModalProps> = ({
   };
 
   const handlePermissionToggle = (key: keyof RolePermissions) => {
-    const currentEffective = effectivePermissions[key];
-    const newEffective = !currentEffective;
-    const defaultVal = defaultRolePerms[key];
+    const newEffective = !effectivePermissions[key];
 
-    if (newEffective === defaultVal) {
-      setCustomPermissions((prev) => {
-        const copy = { ...prev };
-        delete copy[key];
-        return copy;
-      });
-    } else {
-      setCustomPermissions((prev) => ({
-        ...prev,
-        [key]: newEffective,
-      }));
-    }
+    const applyKey = (
+      draft: Partial<RolePermissions>,
+      targetKey: keyof RolePermissions,
+      val: boolean
+    ) => {
+      if (val === defaultRolePerms[targetKey]) {
+        delete draft[targetKey];
+      } else {
+        draft[targetKey] = val;
+      }
+    };
+
+    setCustomPermissions((prev) => {
+      const next: Partial<RolePermissions> = { ...prev };
+      applyKey(next, key, newEffective);
+      if (key === 'canManageLoans' && newEffective) {
+        applyKey(next, 'canViewLoans', true);
+      }
+      if (key === 'canViewLoans' && !newEffective) {
+        applyKey(next, 'canManageLoans', false);
+      }
+      return next;
+    });
   };
 
   const generateRandomPin = () => {
@@ -398,6 +408,8 @@ export const ManageEmployeeModal: React.FC<ManageEmployeeModalProps> = ({
                         {language === 'pt'
                           ? r.value === 'owner'
                             ? t.roleOwner
+                            : r.value === 'technical_support'
+                            ? t.roleTechnicalSupport
                             : r.value === 'manager'
                             ? t.roleManager
                             : r.value === 'cashier'

@@ -31,6 +31,7 @@ export const IconNavBar: React.FC = () => {
     t,
   } = useBusiness();
 
+  const canAccessLoans = Boolean(permissions.canViewLoans || permissions.canManageLoans);
   const loanAlertCount = overdueLoansCount + dueSoonLoansCount;
 
   const navItems = [
@@ -105,9 +106,9 @@ export const IconNavBar: React.FC = () => {
       label: language === 'pt' ? 'Créditos' : 'Loans',
       tooltip: language === 'pt' ? 'Empréstimos e Juros' : 'Money Lending & Interest',
       icon: HandCoins,
-      badge: loanAlertCount > 0 ? loanAlertCount : null,
+      badge: canAccessLoans && loanAlertCount > 0 ? loanAlertCount : null,
       badgeColor: overdueLoansCount > 0 ? 'bg-rose-500' : 'bg-amber-500',
-      visible: currentRole === 'owner' || permissions.canViewBankBalances,
+      visible: canAccessLoans,
     },
     {
       id: 'reports',

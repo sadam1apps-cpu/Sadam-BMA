@@ -191,7 +191,7 @@ function BusinessApp() {
           )}
 
           {activeNavTab === 'lending' &&
-            (currentRole === 'owner' || permissions.canViewBankBalances ? (
+            (permissions.canViewLoans || permissions.canManageLoans ? (
               <LendingView />
             ) : (
               <div className="flex-1 flex items-center justify-center p-6">

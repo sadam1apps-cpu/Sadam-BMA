@@ -47,12 +47,19 @@ export const Header: React.FC<HeaderProps> = ({
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [showPermissionsModal, setShowPermissionsModal] = useState(false);
 
-  const unreadAlertsCount = alerts.filter((a) => !a.read).length;
+  const canAccessLoans = Boolean(permissions.canViewLoans || permissions.canManageLoans);
+  const unreadAlertsCount = alerts.filter(
+    (a) => !a.read && (canAccessLoans || a.type !== 'loan_due')
+  ).length;
 
   const roleLabels: Record<UserRole, { label: string; desc: string }> = {
     owner: {
       label: language === 'pt' ? 'Proprietário' : 'Store Owner',
       desc: language === 'pt' ? 'Acesso total a todas as operações, DRE e dados' : 'Full access to all operations, P&L, and data',
+    },
+    technical_support: {
+      label: language === 'pt' ? 'Suporte Técnico' : 'Technical Support',
+      desc: language === 'pt' ? 'Diagnóstico de base de dados, integrações e sistema' : 'Database diagnostics, cloud integrations & system health',
     },
     manager: {
       label: language === 'pt' ? 'Gerente' : 'Duty Manager',

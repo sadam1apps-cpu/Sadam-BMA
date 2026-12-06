@@ -30,11 +30,13 @@ export const LendingView: React.FC = () => {
     overdueLoansCount,
     dueSoonLoansCount,
     profile,
+    permissions,
     language,
     deleteLoan,
   } = useBusiness();
 
   const isPt = language === 'pt';
+  const canManageLoans = Boolean(permissions.canManageLoans);
   const currency = profile.currency || 'MT';
   const todayKey = getTodayDateString();
 
@@ -296,17 +298,19 @@ export const LendingView: React.FC = () => {
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              setEditingLoan(null);
-              setIsLoanModalOpen(true);
-            }}
-            className="h-8 px-2.5 sm:px-3.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-lg inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>{isPt ? 'Novo' : 'New Loan'}</span>
-          </button>
+          {canManageLoans && (
+            <button
+              type="button"
+              onClick={() => {
+                setEditingLoan(null);
+                setIsLoanModalOpen(true);
+              }}
+              className="h-8 px-2.5 sm:px-3.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-lg inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>{isPt ? 'Novo' : 'New Loan'}</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -398,7 +402,7 @@ export const LendingView: React.FC = () => {
                   ? 'Nenhum resultado encontrado'
                   : 'No matching loans'}
               </p>
-              {loans.length === 0 && (
+              {loans.length === 0 && canManageLoans && (
                 <button
                   type="button"
                   onClick={() => {
@@ -523,32 +527,44 @@ export const LendingView: React.FC = () => {
                                 type="button"
                                 onClick={() => setRepayingLoan(loan)}
                                 className="p-1.5 text-emerald-600 hover:bg-emerald-50 rounded-md cursor-pointer"
-                                title={isPt ? 'Pagamentos' : 'Repayments'}
+                                title={
+                                  canManageLoans
+                                    ? isPt
+                                      ? 'Pagamentos'
+                                      : 'Repayments'
+                                    : isPt
+                                    ? 'Ver histórico'
+                                    : 'View history'
+                                }
                                 aria-label={isPt ? 'Pagamentos' : 'Repayments'}
                               >
                                 <Wallet className="w-3.5 h-3.5" />
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setEditingLoan(loan);
-                                  setIsLoanModalOpen(true);
-                                }}
-                                className="p-1.5 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded-md cursor-pointer"
-                                title={isPt ? 'Editar' : 'Edit'}
-                                aria-label={isPt ? 'Editar' : 'Edit'}
-                              >
-                                <Pencil className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleOpenDelete(loan)}
-                                className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md cursor-pointer"
-                                title={isPt ? 'Eliminar' : 'Delete'}
-                                aria-label={isPt ? 'Eliminar' : 'Delete'}
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
+                              {canManageLoans && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingLoan(loan);
+                                      setIsLoanModalOpen(true);
+                                    }}
+                                    className="p-1.5 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded-md cursor-pointer"
+                                    title={isPt ? 'Editar' : 'Edit'}
+                                    aria-label={isPt ? 'Editar' : 'Edit'}
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenDelete(loan)}
+                                    className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md cursor-pointer"
+                                    title={isPt ? 'Eliminar' : 'Delete'}
+                                    aria-label={isPt ? 'Eliminar' : 'Delete'}
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </>
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -622,25 +638,29 @@ export const LendingView: React.FC = () => {
                         >
                           <Wallet className="w-3.5 h-3.5" />
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingLoan(loan);
-                            setIsLoanModalOpen(true);
-                          }}
-                          className="p-1.5 text-slate-500 hover:text-indigo-600 rounded-md cursor-pointer"
-                          aria-label={isPt ? 'Editar' : 'Edit'}
-                        >
-                          <Pencil className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleOpenDelete(loan)}
-                          className="p-1.5 text-slate-400 hover:text-rose-600 rounded-md cursor-pointer"
-                          aria-label={isPt ? 'Eliminar' : 'Delete'}
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {canManageLoans && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingLoan(loan);
+                                setIsLoanModalOpen(true);
+                              }}
+                              className="p-1.5 text-slate-500 hover:text-indigo-600 rounded-md cursor-pointer"
+                              aria-label={isPt ? 'Editar' : 'Edit'}
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenDelete(loan)}
+                              className="p-1.5 text-slate-400 hover:text-rose-600 rounded-md cursor-pointer"
+                              aria-label={isPt ? 'Eliminar' : 'Delete'}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </>
+                        )}
                       </div>
                     </div>
                   );
@@ -684,14 +704,16 @@ export const LendingView: React.FC = () => {
       </div>
 
       {/* Add / Edit Loan Modal */}
-      <LoanModal
-        isOpen={isLoanModalOpen}
-        onClose={() => {
-          setIsLoanModalOpen(false);
-          setEditingLoan(null);
-        }}
-        loanToEdit={editingLoan}
-      />
+      {canManageLoans && (
+        <LoanModal
+          isOpen={isLoanModalOpen}
+          onClose={() => {
+            setIsLoanModalOpen(false);
+            setEditingLoan(null);
+          }}
+          loanToEdit={editingLoan}
+        />
+      )}
 
       {/* Repayments Modal */}
       <LoanRepaymentModal

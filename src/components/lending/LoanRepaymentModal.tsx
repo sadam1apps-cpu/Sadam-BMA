@@ -26,12 +26,14 @@ export const LoanRepaymentModal: React.FC<LoanRepaymentModalProps> = ({
     loans,
     accounts,
     profile,
+    permissions,
     language,
     recordLoanRepayment,
     removeLoanPayment,
   } = useBusiness();
 
   const isPt = language === 'pt';
+  const canManageLoans = Boolean(permissions.canManageLoans);
   const currency = profile.currency || 'MT';
 
   // Always read the latest loan state so history updates immediately
@@ -178,6 +180,7 @@ export const LoanRepaymentModal: React.FC<LoanRepaymentModalProps> = ({
 
         <div className="p-3.5 sm:p-4 space-y-3">
           {liveLoan.balance > 0 ? (
+            canManageLoans ? (
             <form onSubmit={handleRecord} className="space-y-2.5">
               {error && (
                 <div className="px-2.5 py-1.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-medium">
@@ -274,6 +277,7 @@ export const LoanRepaymentModal: React.FC<LoanRepaymentModalProps> = ({
                 </button>
               </div>
             </form>
+            ) : null
           ) : (
             <div className="flex items-center justify-center gap-2 py-2 px-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-semibold">
               <CheckCircle2 className="w-4 h-4 shrink-0" />
@@ -339,15 +343,17 @@ export const LoanRepaymentModal: React.FC<LoanRepaymentModalProps> = ({
                           {subParts}
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => removeLoanPayment(liveLoan.id, p.id)}
-                        className="p-1 text-slate-400 hover:text-rose-600 rounded cursor-pointer shrink-0"
-                        title={isPt ? 'Remover pagamento' : 'Remove payment'}
-                        aria-label={isPt ? 'Remover pagamento' : 'Remove payment'}
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      {canManageLoans && (
+                        <button
+                          type="button"
+                          onClick={() => removeLoanPayment(liveLoan.id, p.id)}
+                          className="p-1 text-slate-400 hover:text-rose-600 rounded cursor-pointer shrink-0"
+                          title={isPt ? 'Remover pagamento' : 'Remove payment'}
+                          aria-label={isPt ? 'Remover pagamento' : 'Remove payment'}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   );
                 })}

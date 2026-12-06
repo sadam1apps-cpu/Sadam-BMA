@@ -40,7 +40,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 }) => {
   const {
     profile,
-    currentRole,
     language,
     permissions,
     sales,
@@ -60,7 +59,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   } = useBusiness();
 
   const isPt = language === 'pt';
-  const canViewLoans = currentRole === 'owner' || permissions.canViewBankBalances;
+  const canViewLoans = Boolean(permissions.canViewLoans || permissions.canManageLoans);
   const todayKey = getTodayDateString();
 
   const loanSummary = loans.reduce(
