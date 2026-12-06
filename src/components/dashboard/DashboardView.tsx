@@ -12,9 +12,17 @@ import {
   Lock,
   ChevronRight,
   Landmark,
+  HandCoins,
   FileText,
   Truck,
 } from 'lucide-react';
+import {
+  formatMoneyCompact,
+  getDaysUntilDue,
+  getLoanInterestBreakdown,
+  getTodayDateString,
+  roundMoney,
+} from '../../utils/loanMath';
 
 interface DashboardViewProps {
   onOpenNewSale: () => void;
@@ -32,10 +40,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 }) => {
   const {
     profile,
+    currentRole,
+    language,
     permissions,
     sales,
     expenses,
     accounts,
+    loans,
+    overdueLoansCount,
+    dueSoonLoansCount,
     todaySalesTotal,
     todayExpensesTotal,
     todayEstimatedProfit,
@@ -45,6 +58,36 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     totalReceivables,
     setActiveNavTab,
   } = useBusiness();
+
+  const isPt = language === 'pt';
+  const canViewLoans = currentRole === 'owner' || permissions.canViewBankBalances;
+  const todayKey = getTodayDateString();
+
+  const loanSummary = loans.reduce(
+    (acc, l) => {
+      const ib = getLoanInterestBreakdown(l);
+      acc.earnedInterest = roundMoney(acc.earnedInterest + ib.earnedInterest);
+      acc.pendingInterest = roundMoney(acc.pendingInterest + ib.pendingInterest);
+      if (l.status !== 'paid') {
+        acc.activeCount += 1;
+        acc.balanceDue = roundMoney(acc.balanceDue + l.balance);
+      }
+      return acc;
+    },
+    { activeCount: 0, balanceDue: 0, earnedInterest: 0, pendingInterest: 0 }
+  );
+
+  const urgentLoan = canViewLoans
+    ? [...loans]
+        .filter((l) => l.status === 'overdue' || l.status === 'due_soon')
+        .sort((a, b) => a.dueDate.localeCompare(b.dueDate))[0] || null
+    : null;
+
+  const hasLoanAlert = canViewLoans && (overdueLoansCount > 0 || dueSoonLoansCount > 0);
+  const activeAlertCount =
+    (lowStockProducts.length > 0 ? 1 : 0) +
+    (overdueCustomers.length > 0 ? 1 : 0) +
+    (hasLoanAlert ? 1 : 0);
 
   const isToday = (dateStr: string) => {
     const d = new Date(dateStr);
@@ -262,8 +305,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       </div>
 
       {/* 3. Actionable Alert Strip (Only visible if action needed) */}
-      {(lowStockProducts.length > 0 || overdueCustomers.length > 0) && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 sm:gap-2.5 shrink-0">
+      {activeAlertCount > 0 && (
+        <div
+          className={`grid grid-cols-1 gap-1.5 sm:gap-2.5 shrink-0 ${
+            activeAlertCount >= 3 ? 'sm:grid-cols-2 lg:grid-cols-3' : activeAlertCount === 2 ? 'sm:grid-cols-2' : ''
+          }`}
+        >
           {lowStockProducts.length > 0 && (
             <div className="bg-amber-50 border border-amber-200 rounded-xl px-2.5 py-1.5 sm:py-2 flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 min-w-0">
@@ -297,6 +344,54 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 className="text-[11px] font-bold text-rose-900 bg-rose-200/80 hover:bg-rose-200 px-2 py-0.5 rounded shrink-0 flex items-center gap-0.5 cursor-pointer"
               >
                 <span>Collect</span>
+                <ChevronRight className="w-3 h-3" />
+              </button>
+            </div>
+          )}
+
+          {hasLoanAlert && (
+            <div
+              className={`border rounded-xl px-2.5 py-1.5 sm:py-2 flex items-center justify-between gap-2 ${
+                overdueLoansCount > 0
+                  ? 'bg-rose-50 border-rose-200'
+                  : 'bg-amber-50 border-amber-200'
+              }`}
+            >
+              <div className="flex items-center gap-1.5 min-w-0">
+                <HandCoins
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    overdueLoansCount > 0 ? 'text-rose-600' : 'text-amber-600'
+                  }`}
+                />
+                <div
+                  className={`text-xs font-medium truncate tabular-nums ${
+                    overdueLoansCount > 0 ? 'text-rose-900' : 'text-amber-900'
+                  }`}
+                >
+                  {overdueLoansCount > 0 && (
+                    <strong>
+                      {overdueLoansCount} {isPt ? 'em atraso' : 'overdue'}
+                    </strong>
+                  )}
+                  {overdueLoansCount > 0 && dueSoonLoansCount > 0 && ' · '}
+                  {dueSoonLoansCount > 0 && (
+                    <span>
+                      <strong>{dueSoonLoansCount}</strong> {isPt ? 'a vencer' : 'due soon'}
+                    </span>
+                  )}{' '}
+                  ({isPt ? 'créditos' : 'loans'})
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveNavTab('lending')}
+                className={`text-[11px] font-bold px-2 py-0.5 rounded shrink-0 flex items-center gap-0.5 cursor-pointer ${
+                  overdueLoansCount > 0
+                    ? 'text-rose-900 bg-rose-200/80 hover:bg-rose-200'
+                    : 'text-amber-900 bg-amber-200/80 hover:bg-amber-200'
+                }`}
+              >
+                <span>{isPt ? 'Ver' : 'Loans'}</span>
                 <ChevronRight className="w-3 h-3" />
               </button>
             </div>
@@ -452,6 +547,98 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </div>
             )}
           </div>
+
+          {/* Compact Loans Mini Panel */}
+          {canViewLoans && (
+            <div className="bg-white rounded-xl border border-slate-200 shadow-2xs p-2.5 sm:p-3 shrink-0">
+              <div className="flex items-center justify-between mb-1.5">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <HandCoins className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                  <h2 className="text-xs font-bold uppercase tracking-wider text-slate-600 truncate">
+                    {isPt ? 'Empréstimos' : 'Loans'}
+                  </h2>
+                  <span className="text-[10px] text-slate-400 tabular-nums shrink-0">
+                    · {loanSummary.activeCount} {isPt ? 'ativos' : 'active'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveNavTab('lending')}
+                  className="text-[11px] text-indigo-600 hover:text-indigo-800 font-semibold cursor-pointer shrink-0"
+                >
+                  {isPt ? 'Abrir' : 'Open'}
+                </button>
+              </div>
+
+              <div className="grid grid-cols-3 divide-x divide-slate-200 bg-slate-50 rounded-lg py-1.5 text-center">
+                <div className="px-1.5 min-w-0">
+                  <div className="text-[9px] font-semibold uppercase text-slate-500 truncate">
+                    {isPt ? 'Saldo' : 'Balance'}
+                  </div>
+                  <div
+                    className={`text-[11px] font-bold tabular-nums truncate mt-0.5 ${
+                      overdueLoansCount > 0 ? 'text-rose-700' : 'text-slate-900'
+                    }`}
+                  >
+                    {formatMoneyCompact(loanSummary.balanceDue, profile.currency)}
+                  </div>
+                </div>
+                <div className="px-1.5 min-w-0">
+                  <div className="text-[9px] font-semibold uppercase text-slate-500 truncate">
+                    {isPt ? 'Juro Ganho' : 'Int. Earned'}
+                  </div>
+                  <div className="text-[11px] font-bold text-emerald-700 tabular-nums truncate mt-0.5">
+                    {formatMoneyCompact(loanSummary.earnedInterest, profile.currency)}
+                  </div>
+                </div>
+                <div className="px-1.5 min-w-0">
+                  <div className="text-[9px] font-semibold uppercase text-slate-500 truncate">
+                    {isPt ? 'Pendente' : 'Int. Pending'}
+                  </div>
+                  <div className="text-[11px] font-bold text-indigo-700 tabular-nums truncate mt-0.5">
+                    {formatMoneyCompact(loanSummary.pendingInterest, profile.currency)}
+                  </div>
+                </div>
+              </div>
+
+              {urgentLoan && (() => {
+                const days = getDaysUntilDue(urgentLoan.dueDate, todayKey);
+                const dueLabel =
+                  days < 0
+                    ? isPt
+                      ? `${Math.abs(days)}d atraso`
+                      : `${Math.abs(days)}d late`
+                    : days === 0
+                    ? isPt
+                      ? 'vence hoje'
+                      : 'due today'
+                    : isPt
+                    ? `${days}d rest.`
+                    : `${days}d left`;
+                return (
+                  <button
+                    type="button"
+                    onClick={() => setActiveNavTab('lending')}
+                    className="mt-1.5 w-full flex items-center justify-between gap-2 text-[10px] px-1.5 py-1 rounded-md bg-slate-50 hover:bg-slate-100 transition-colors cursor-pointer text-left"
+                  >
+                    <span className="truncate text-slate-700 font-medium">
+                      {urgentLoan.borrowerName} ·{' '}
+                      <span className="tabular-nums font-semibold">
+                        {formatMoneyCompact(urgentLoan.balance, profile.currency)}
+                      </span>
+                    </span>
+                    <span
+                      className={`shrink-0 font-semibold tabular-nums ${
+                        days < 0 ? 'text-rose-600' : 'text-amber-600'
+                      }`}
+                    >
+                      {dueLabel}
+                    </span>
+                  </button>
+                );
+              })()}
+            </div>
+          )}
 
           {/* Urgent Restock Mini Panel */}
           <div className="bg-white rounded-xl border border-slate-200 shadow-2xs p-3 flex-1 min-h-0 flex flex-col overflow-hidden">

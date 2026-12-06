@@ -4,6 +4,8 @@ import { useBusiness } from '../../context/BusinessContext';
 import { Loan } from '../../types';
 import {
   formatMoneyCompact,
+  getLoanInterestBreakdown,
+  getPaymentInterestShare,
   getTodayDateString,
   MAX_LOAN_PAYMENTS,
   roundMoney,
@@ -122,37 +124,57 @@ export const LoanRepaymentModal: React.FC<LoanRepaymentModalProps> = ({
           </button>
         </div>
 
-        {/* 3-figure hairline summary */}
-        <div className="grid grid-cols-3 divide-x divide-slate-200 bg-slate-50 border-b border-slate-200 text-center py-2">
-          <div className="px-2">
-            <div className="text-[10px] font-semibold uppercase text-slate-500">
-              {isPt ? 'Total' : 'Total Due'}
+        {/* 4-figure hairline summary */}
+        {(() => {
+          const ib = getLoanInterestBreakdown(liveLoan);
+          return (
+            <div className="grid grid-cols-4 divide-x divide-slate-200 bg-slate-50 border-b border-slate-200 text-center py-2">
+              <div className="px-1.5 min-w-0">
+                <div className="text-[9px] font-semibold uppercase text-slate-500 truncate">
+                  {isPt ? 'Total' : 'Total Due'}
+                </div>
+                <div className="text-[11px] font-bold text-slate-900 tabular-nums mt-0.5 truncate">
+                  {formatMoneyCompact(liveLoan.totalDue, currency)}
+                </div>
+              </div>
+              <div className="px-1.5 min-w-0">
+                <div className="text-[9px] font-semibold uppercase text-slate-500 truncate">
+                  {isPt ? 'Juro' : 'Interest'}
+                </div>
+                <div className="text-[11px] font-bold text-indigo-700 tabular-nums mt-0.5 truncate">
+                  +{formatMoneyCompact(ib.totalInterest, currency)}
+                </div>
+                <div className="text-[9px] text-emerald-600 tabular-nums truncate">
+                  {liveLoan.status === 'paid'
+                    ? isPt
+                      ? 'Ganho'
+                      : 'Earned'
+                    : `${formatMoneyCompact(ib.earnedInterest, currency)} ${isPt ? 'ganho' : 'made'}`}
+                </div>
+              </div>
+              <div className="px-1.5 min-w-0">
+                <div className="text-[9px] font-semibold uppercase text-slate-500 truncate">
+                  {isPt ? 'Pago' : 'Repaid'}
+                </div>
+                <div className="text-[11px] font-bold text-emerald-700 tabular-nums mt-0.5 truncate">
+                  {formatMoneyCompact(liveLoan.amountPaid, currency)}
+                </div>
+              </div>
+              <div className="px-1.5 min-w-0">
+                <div className="text-[9px] font-semibold uppercase text-slate-500 truncate">
+                  {isPt ? 'Saldo' : 'Balance'}
+                </div>
+                <div
+                  className={`text-[11px] font-bold tabular-nums mt-0.5 truncate ${
+                    liveLoan.balance > 0 ? 'text-rose-700' : 'text-emerald-700'
+                  }`}
+                >
+                  {formatMoneyCompact(liveLoan.balance, currency)}
+                </div>
+              </div>
             </div>
-            <div className="text-xs font-bold text-slate-900 tabular-nums mt-0.5 truncate">
-              {formatMoneyCompact(liveLoan.totalDue, currency)}
-            </div>
-          </div>
-          <div className="px-2">
-            <div className="text-[10px] font-semibold uppercase text-slate-500">
-              {isPt ? 'Pago' : 'Repaid'}
-            </div>
-            <div className="text-xs font-bold text-emerald-700 tabular-nums mt-0.5 truncate">
-              {formatMoneyCompact(liveLoan.amountPaid, currency)}
-            </div>
-          </div>
-          <div className="px-2">
-            <div className="text-[10px] font-semibold uppercase text-slate-500">
-              {isPt ? 'Saldo' : 'Balance'}
-            </div>
-            <div
-              className={`text-xs font-bold tabular-nums mt-0.5 truncate ${
-                liveLoan.balance > 0 ? 'text-rose-700' : 'text-emerald-700'
-              }`}
-            >
-              {formatMoneyCompact(liveLoan.balance, currency)}
-            </div>
-          </div>
-        </div>
+          );
+        })()}
 
         <div className="p-3.5 sm:p-4 space-y-3">
           {liveLoan.balance > 0 ? (
@@ -298,7 +320,12 @@ export const LoanRepaymentModal: React.FC<LoanRepaymentModalProps> = ({
               <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg">
                 {visiblePayments.map((p) => {
                   const accName = p.accountId ? accountNameById.get(p.accountId) : '';
-                  const subParts = [p.date, accName, p.note].filter(Boolean).join(' · ');
+                  const intShare = getPaymentInterestShare(p.amount, liveLoan);
+                  const intLabel =
+                    intShare > 0
+                      ? `${formatMoneyCompact(intShare, currency)} ${isPt ? 'juro' : 'int.'}`
+                      : '';
+                  const subParts = [p.date, intLabel, accName, p.note].filter(Boolean).join(' · ');
                   return (
                     <div
                       key={p.id}

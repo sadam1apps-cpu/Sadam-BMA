@@ -238,3 +238,45 @@ export function formatMoneyCompact(amount: number, currency: string): string {
     maximumFractionDigits: 2,
   })}`;
 }
+
+/**
+ * Computes proportional interest earned so far vs pending interest for a loan.
+ * Paid loans realize 100% of their interest; partial repayments realize interest
+ * proportionally to (amountPaid / totalDue).
+ */
+export function getLoanInterestBreakdown(loan: Pick<Loan, 'interestAmount' | 'totalDue' | 'amountPaid' | 'balance' | 'status'>): {
+  totalInterest: number;
+  earnedInterest: number;
+  pendingInterest: number;
+} {
+  const totalInterest = roundMoney(Math.max(0, Number(loan.interestAmount) || 0));
+  if (totalInterest <= 0) {
+    return { totalInterest: 0, earnedInterest: 0, pendingInterest: 0 };
+  }
+  if (loan.status === 'paid' || loan.balance <= 0.009) {
+    return { totalInterest, earnedInterest: totalInterest, pendingInterest: 0 };
+  }
+  const totalDue = Math.max(0, Number(loan.totalDue) || 0);
+  const amountPaid = Math.max(0, Number(loan.amountPaid) || 0);
+  if (totalDue <= 0 || amountPaid <= 0) {
+    return { totalInterest, earnedInterest: 0, pendingInterest: totalInterest };
+  }
+  const earnedInterest = roundMoney(Math.min(totalInterest, amountPaid * (totalInterest / totalDue)));
+  const pendingInterest = roundMoney(Math.max(0, totalInterest - earnedInterest));
+  return { totalInterest, earnedInterest, pendingInterest };
+}
+
+/**
+ * Computes the proportional interest share inside an individual repayment installment.
+ */
+export function getPaymentInterestShare(
+  paymentAmount: number,
+  loan: Pick<Loan, 'interestAmount' | 'totalDue'>
+): number {
+  const totalInterest = Math.max(0, Number(loan.interestAmount) || 0);
+  const totalDue = Math.max(0, Number(loan.totalDue) || 0);
+  const amount = Math.max(0, Number(paymentAmount) || 0);
+  if (totalInterest <= 0 || totalDue <= 0 || amount <= 0) return 0;
+  return roundMoney(Math.min(totalInterest, amount * (totalInterest / totalDue)));
+}
+
