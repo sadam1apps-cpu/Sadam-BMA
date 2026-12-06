@@ -108,6 +108,60 @@ service cloud.firestore {
         get(settingsPath).data.appOnline == true;
     }
 
+    function isValidLoanPayment(entry) {
+      return entry is map &&
+        entry.keys().hasAll(['id', 'amount', 'date']) &&
+        entry.keys().hasOnly(['id', 'amount', 'date', 'accountId', 'note']) &&
+        entry.id is string && entry.id.size() > 0 && entry.id.size() <= 128 &&
+        entry.amount is number && entry.amount > 0 &&
+        entry.date is string && entry.date.size() > 0 && entry.date.size() <= 20 &&
+        (!('accountId' in entry) || (entry.accountId is string && entry.accountId.size() <= 128)) &&
+        (!('note' in entry) || (entry.note is string && entry.note.size() <= 200));
+    }
+
+    function isValidLoan(data) {
+      return data.keys().hasAll([
+          'id', 'loanNumber', 'borrowerName', 'principal', 'interestRate',
+          'interestType', 'interestAmount', 'totalDue', 'amountPaid', 'balance',
+          'startDate', 'dueDate', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'loanNumber', 'borrowerId', 'borrowerName', 'borrowerPhone',
+          'principal', 'interestRate', 'interestType', 'termMonths',
+          'interestAmount', 'totalDue', 'amountPaid', 'balance',
+          'startDate', 'dueDate', 'status', 'accountId', 'payments',
+          'notes', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id.size() > 0 && data.id.size() <= 128 &&
+        data.loanNumber is string && data.loanNumber.size() > 0 && data.loanNumber.size() <= 60 &&
+        (!('borrowerId' in data) || (data.borrowerId is string && data.borrowerId.size() <= 128)) &&
+        data.borrowerName is string && data.borrowerName.size() > 0 && data.borrowerName.size() <= 160 &&
+        (!('borrowerPhone' in data) || (data.borrowerPhone is string && data.borrowerPhone.size() <= 60)) &&
+        data.principal is number && data.principal > 0 &&
+        data.interestRate is number && data.interestRate >= 0 && data.interestRate <= 1000 &&
+        data.interestType in ['flat', 'monthly'] &&
+        (!('termMonths' in data) || (data.termMonths is number && data.termMonths >= 0 && data.termMonths <= 600)) &&
+        data.interestAmount is number && data.interestAmount >= 0 &&
+        data.totalDue is number && data.totalDue >= 0 &&
+        data.amountPaid is number && data.amountPaid >= 0 &&
+        data.balance is number && data.balance >= 0 &&
+        data.startDate is string && data.startDate.size() > 0 && data.startDate.size() <= 20 &&
+        data.dueDate is string && data.dueDate.size() > 0 && data.dueDate.size() <= 20 &&
+        data.status in ['active', 'due_soon', 'overdue', 'paid'] &&
+        (!('accountId' in data) || (data.accountId is string && data.accountId.size() <= 128)) &&
+        (!('payments' in data) || (
+          data.payments is list &&
+          data.payments.size() <= 100 &&
+          (data.payments.size() == 0 || (
+            isValidLoanPayment(data.payments[0]) &&
+            isValidLoanPayment(data.payments[data.payments.size() - 1])
+          ))
+        )) &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 400)) &&
+        data.createdAt is string && data.createdAt.size() > 0 && data.createdAt.size() <= 60 &&
+        data.updatedAt is string && data.updatedAt.size() > 0 && data.updatedAt.size() <= 60;
+    }
+
     // Default deny
     match /{document=**} {
       allow read, write: if false;
@@ -291,6 +345,16 @@ service cloud.firestore {
       allow create, update: if settingId == 'websiteIntake' &&
         isValidQuoteSettings(request.resource.data);
       allow delete: if false;
+    }
+
+    // Money Lending Ledger (Loans & Repayments)
+    match /loans/{loanId} {
+      allow get: if isValidId(loanId);
+      allow list: if true;
+      allow create, update: if isValidId(loanId) &&
+        request.resource.data.id == loanId &&
+        isValidLoan(request.resource.data);
+      allow delete: if isValidId(loanId);
     }
   }
 }

@@ -296,6 +296,51 @@
         "updatedAt": { "type": "string", "maxLength": 80 }
       },
       "required": ["enabled", "blockedEmails", "blockedPhones"]
+    },
+    "Loan": {
+      "title": "Loan",
+      "description": "Money lending record tracking principal, interest, due date, balance, and repayment installments",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "loanNumber": { "type": "string", "maxLength": 60 },
+        "borrowerId": { "type": "string", "maxLength": 128 },
+        "borrowerName": { "type": "string", "maxLength": 160 },
+        "borrowerPhone": { "type": "string", "maxLength": 60 },
+        "principal": { "type": "number" },
+        "interestRate": { "type": "number" },
+        "interestType": { "type": "string", "maxLength": 20 },
+        "termMonths": { "type": "number" },
+        "interestAmount": { "type": "number" },
+        "totalDue": { "type": "number" },
+        "amountPaid": { "type": "number" },
+        "balance": { "type": "number" },
+        "startDate": { "type": "string", "maxLength": 20 },
+        "dueDate": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "maxLength": 20 },
+        "accountId": { "type": "string", "maxLength": 128 },
+        "payments": { "type": "array", "description": "Recorded repayment installments (max 100 entries)" },
+        "notes": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "maxLength": 60 },
+        "updatedAt": { "type": "string", "maxLength": 60 }
+      },
+      "required": [
+        "id",
+        "loanNumber",
+        "borrowerName",
+        "principal",
+        "interestRate",
+        "interestType",
+        "interestAmount",
+        "totalDue",
+        "amountPaid",
+        "balance",
+        "startDate",
+        "dueDate",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -354,6 +399,10 @@
     "/quoteSettings/{settingId}": {
       "schema": "QuoteSettings",
       "description": "Website message intake toggle and blocked senders list"
+    },
+    "/loans/{loanId}": {
+      "schema": "Loan",
+      "description": "Money lending contracts and repayment tracking ledger"
     }
   }
 }

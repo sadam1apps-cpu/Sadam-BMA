@@ -10,6 +10,7 @@ import {
   Trash2,
   ExternalLink,
   MessageSquare,
+  HandCoins,
 } from 'lucide-react';
 
 interface NotificationsModalProps {
@@ -97,6 +98,8 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
                           <Users className="w-4 h-4" />
                         ) : alert.type === 'quote_request' ? (
                           <MessageSquare className="w-4 h-4" />
+                        ) : alert.type === 'loan_due' ? (
+                          <HandCoins className="w-4 h-4" />
                         ) : (
                           <AlertTriangle className="w-4 h-4" />
                         )}

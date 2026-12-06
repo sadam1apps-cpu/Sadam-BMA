@@ -126,6 +126,41 @@ export interface ManualInvoice {
   updatedAt: string;
 }
 
+export type LoanInterestType = 'flat' | 'monthly';
+export type LoanStatus = 'active' | 'due_soon' | 'overdue' | 'paid';
+
+export interface LoanPayment {
+  id: string;
+  amount: number;
+  date: string; // YYYY-MM-DD
+  accountId?: string;
+  note?: string;
+}
+
+export interface Loan {
+  id: string;
+  loanNumber: string; // e.g. "LN-20261206-101"
+  borrowerId?: string;
+  borrowerName: string;
+  borrowerPhone?: string;
+  principal: number;
+  interestRate: number; // percentage e.g. 10 for 10%
+  interestType: LoanInterestType;
+  termMonths?: number; // used when interestType === 'monthly'
+  interestAmount: number;
+  totalDue: number;
+  amountPaid: number;
+  balance: number;
+  startDate: string; // YYYY-MM-DD
+  dueDate: string; // YYYY-MM-DD
+  status: LoanStatus;
+  accountId?: string; // optional linked cash/bank account on disbursement
+  payments?: LoanPayment[];
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface QuotationItem {
   productId: string;
   productName: string;
@@ -453,14 +488,14 @@ export interface AccountTransaction {
 
 export interface NotificationAlert {
   id: string;
-  type: 'low_stock' | 'overdue_debt' | 'unpaid_invoice' | 'expense_alert' | 'quote_request' | 'system';
+  type: 'low_stock' | 'overdue_debt' | 'unpaid_invoice' | 'expense_alert' | 'quote_request' | 'loan_due' | 'system';
   title: string;
   message: string;
   severity: 'critical' | 'warning' | 'info';
   timestamp: string;
   read: boolean;
   actionTarget?: {
-    tab: 'sales' | 'messages' | 'inventory' | 'customers' | 'suppliers' | 'expenses' | 'cashbank';
+    tab: 'sales' | 'messages' | 'inventory' | 'customers' | 'suppliers' | 'expenses' | 'cashbank' | 'lending';
     id?: string;
   };
 }

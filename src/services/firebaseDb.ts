@@ -13,12 +13,15 @@ import {
   updateDoc,
   deleteDoc,
   onSnapshot,
+  query,
+  limit,
   writeBatch,
   runTransaction,
   Unsubscribe,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import { formatDateOnly } from '../utils/dateFormat';
+import { normalizeLoanRecord } from '../utils/loanMath';
 import {
   Account,
   BusinessProfile,
@@ -26,6 +29,7 @@ import {
   Customer,
   Employee,
   Expense,
+  Loan,
   ManualInvoice,
   Product,
   PurchaseOrder,
@@ -53,6 +57,7 @@ export const COLLECTIONS = {
   STOCK_MOVEMENTS: 'stockMovements',
   QUOTE_REQUESTS: 'quoteRequests',
   QUOTE_SETTINGS: 'quoteSettings',
+  LOANS: 'loans',
 } as const;
 
 export interface FirestoreDatabaseState {
@@ -194,6 +199,47 @@ export async function deleteManualInvoiceFromFirestore(invoiceId: string): Promi
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
+}
+
+// ==========================================
+// MONEY LENDING (LOANS)
+// ==========================================
+export async function saveLoanToFirestore(loan: Loan): Promise<void> {
+  const normalized = normalizeLoanRecord(loan);
+  const path = `${COLLECTIONS.LOANS}/${normalized.id}`;
+  try {
+    const cleaned = cleanForFirestore(normalized);
+    await setDoc(doc(db, COLLECTIONS.LOANS, normalized.id), cleaned);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteLoanFromFirestore(loanId: string): Promise<void> {
+  const path = `${COLLECTIONS.LOANS}/${loanId}`;
+  try {
+    await deleteDoc(doc(db, COLLECTIONS.LOANS, loanId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeToLoans(
+  onUpdate: (items: Loan[]) => void
+): Unsubscribe {
+  const loansQuery = query(collection(db, COLLECTIONS.LOANS), limit(300));
+  return onSnapshot(
+    loansQuery,
+    (snapshot) => {
+      const items = snapshot.docs.map((docSnap) =>
+        normalizeLoanRecord({ ...docSnap.data(), id: docSnap.id })
+      );
+      onUpdate(items);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, COLLECTIONS.LOANS);
+    }
+  );
 }
 
 // ==========================================

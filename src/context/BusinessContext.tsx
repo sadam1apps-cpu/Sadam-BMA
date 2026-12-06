@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState, useRef } from 'react';
+import React, { createContext, useContext, useEffect, useState, useRef, useMemo } from 'react';
 import {
   Account,
   BankDetail,
@@ -6,6 +6,9 @@ import {
   Customer,
   Employee,
   Expense,
+  Loan,
+  LoanInterestType,
+  LoanPayment,
   ManualInvoice,
   ManualInvoicePayment,
   NotificationAlert,
@@ -25,6 +28,16 @@ import {
   Language,
 } from '../types';
 import { formatDateOnly } from '../utils/dateFormat';
+import {
+  computeLoanMetrics,
+  formatMoneyCompact,
+  getDaysUntilDue,
+  getTodayDateString,
+  MAX_LOAN_PAYMENTS,
+  normalizeLoanPayments,
+  normalizeLoanRecord,
+  roundMoney,
+} from '../utils/loanMath';
 import {
   initialAccounts,
   initialAlerts,
@@ -56,6 +69,9 @@ import {
   deleteSaleFromFirestore,
   saveManualInvoiceToFirestore,
   deleteManualInvoiceFromFirestore,
+  saveLoanToFirestore,
+  deleteLoanFromFirestore,
+  subscribeToLoans,
   saveQuotationToFirestore,
   deleteQuotationFromFirestore,
   savePurchaseOrderToFirestore,
@@ -148,6 +164,9 @@ interface BusinessContextType {
   // Data
   sales: Sale[];
   manualInvoices: ManualInvoice[];
+  loans: Loan[];
+  overdueLoansCount: number;
+  dueSoonLoansCount: number;
   quotations: Quotation[];
   purchaseOrders: PurchaseOrder[];
   products: Product[];
@@ -177,6 +196,47 @@ interface BusinessContextType {
   ) => ManualInvoice;
   updateManualInvoice: (id: string, updates: Partial<ManualInvoice>) => void;
   deleteManualInvoice: (id: string) => boolean;
+  generateLoanNumber: () => string;
+  addLoan: (data: {
+    loanNumber?: string;
+    borrowerId?: string;
+    borrowerName: string;
+    borrowerPhone?: string;
+    principal: number;
+    interestRate: number;
+    interestType: LoanInterestType;
+    termMonths?: number;
+    startDate: string;
+    dueDate: string;
+    accountId?: string;
+    notes?: string;
+  }) => Loan;
+  updateLoan: (
+    id: string,
+    updates: Partial<
+      Pick<
+        Loan,
+        | 'loanNumber'
+        | 'borrowerId'
+        | 'borrowerName'
+        | 'borrowerPhone'
+        | 'principal'
+        | 'interestRate'
+        | 'interestType'
+        | 'termMonths'
+        | 'startDate'
+        | 'dueDate'
+        | 'accountId'
+        | 'notes'
+      >
+    >
+  ) => void;
+  recordLoanRepayment: (
+    loanId: string,
+    payment: { amount: number; date: string; accountId?: string; note?: string }
+  ) => boolean;
+  removeLoanPayment: (loanId: string, paymentId: string) => boolean;
+  deleteLoan: (id: string, reverseAccountBalances?: boolean) => boolean;
   addQuotation: (quotationData: Omit<Quotation, 'id' | 'quotationNumber' | 'timestamp'>) => Quotation;
   updateQuotation: (id: string, updates: Partial<Quotation>) => void;
   deleteQuotation: (id: string) => boolean;
@@ -576,6 +636,45 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
     return [];
   });
+
+  const [rawLoans, setRawLoans] = useState<Loan[]>(() => {
+    const saved = localStorage.getItem(`${STORAGE_PREFIX}loans`);
+    if (saved && !isDemoString(saved)) {
+      try {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed.map((item) => normalizeLoanRecord(item));
+      } catch (e) {}
+    }
+    return [];
+  });
+
+  const dismissedLoanAlertsRef = useRef<Set<string>>(
+    (() => {
+      try {
+        const raw = localStorage.getItem(`${STORAGE_PREFIX}dismissedLoanAlerts`);
+        const parsed = raw ? JSON.parse(raw) : [];
+        return new Set<string>(Array.isArray(parsed) ? parsed.map(String) : []);
+      } catch {
+        return new Set<string>();
+      }
+    })()
+  );
+
+  const todayKey = getTodayDateString();
+  const loans = useMemo(
+    () => rawLoans.map((item) => normalizeLoanRecord(item, todayKey)),
+    [rawLoans, todayKey]
+  );
+
+  const overdueLoansCount = useMemo(
+    () => loans.filter((l) => l.status === 'overdue').length,
+    [loans]
+  );
+
+  const dueSoonLoansCount = useMemo(
+    () => loans.filter((l) => l.status === 'due_soon').length,
+    [loans]
+  );
 
   const normalizeEmployee = (emp: any): Employee => ({
     ...emp,
@@ -1703,6 +1802,20 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       );
       unsubs.push(unsubManualInvoices);
 
+      let hasLoansSnapshotData = false;
+      const unsubLoans = subscribeToLoans((items) => {
+        if (!isMounted) return;
+        if (items.length > 0 || hasLoansSnapshotData) {
+          if (items.length > 0) hasLoansSnapshotData = true;
+          setRawLoans(
+            [...items].sort(
+              (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+            )
+          );
+        }
+      });
+      unsubs.push(unsubLoans);
+
       const unsubCustomers = subscribeToCollection<Customer>(
         COLLECTIONS.CUSTOMERS,
         (items) => {
@@ -1947,6 +2060,111 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   useEffect(() => {
     localStorage.setItem(`${STORAGE_PREFIX}manualInvoices`, JSON.stringify(manualInvoices));
   }, [manualInvoices]);
+
+  useEffect(() => {
+    localStorage.setItem(`${STORAGE_PREFIX}loans`, JSON.stringify(rawLoans));
+  }, [rawLoans]);
+
+  // Automatically sync overdue and due-soon loan notifications into alerts
+  useEffect(() => {
+    const isPt = (profile.language || 'en') === 'pt';
+    const curr = profile.currency || 'MT';
+    const desiredAlerts = new Map<string, NotificationAlert>();
+
+    for (const loan of loans) {
+      if (loan.status !== 'overdue' && loan.status !== 'due_soon') continue;
+      const alertId = `alert-loan-${loan.id}-${loan.status}`;
+      if (dismissedLoanAlertsRef.current.has(alertId)) continue;
+
+      const daysLeft = getDaysUntilDue(loan.dueDate, todayKey);
+      const balanceLabel = formatMoneyCompact(loan.balance, curr);
+
+      if (loan.status === 'overdue') {
+        const lateDays = Math.abs(daysLeft);
+        desiredAlerts.set(alertId, {
+          id: alertId,
+          type: 'loan_due',
+          title: isPt
+            ? `Empréstimo em Atraso: ${loan.borrowerName}`
+            : `Overdue Loan: ${loan.borrowerName}`,
+          message: isPt
+            ? `${loan.loanNumber} · Saldo ${balanceLabel} · ${lateDays}d de atraso (venceu ${loan.dueDate})`
+            : `${loan.loanNumber} · Balance ${balanceLabel} · ${lateDays}d overdue (due ${loan.dueDate})`,
+          severity: 'critical',
+          timestamp: loan.updatedAt || loan.createdAt,
+          read: false,
+          actionTarget: { tab: 'lending', id: loan.id },
+        });
+      } else {
+        const dueText =
+          daysLeft === 0
+            ? isPt
+              ? 'vence hoje'
+              : 'due today'
+            : isPt
+            ? `vence em ${daysLeft}d (${loan.dueDate})`
+            : `due in ${daysLeft}d (${loan.dueDate})`;
+        desiredAlerts.set(alertId, {
+          id: alertId,
+          type: 'loan_due',
+          title:
+            daysLeft === 0
+              ? isPt
+                ? `Empréstimo Vence Hoje: ${loan.borrowerName}`
+                : `Loan Due Today: ${loan.borrowerName}`
+              : isPt
+              ? `Empréstimo a Vencer: ${loan.borrowerName}`
+              : `Loan Due Soon: ${loan.borrowerName}`,
+          message: `${loan.loanNumber} · ${isPt ? 'Saldo' : 'Balance'} ${balanceLabel} · ${dueText}`,
+          severity: 'warning',
+          timestamp: loan.updatedAt || loan.createdAt,
+          read: false,
+          actionTarget: { tab: 'lending', id: loan.id },
+        });
+      }
+    }
+
+    setAlerts((prev) => {
+      const existingById = new Map<string, NotificationAlert>();
+      for (const a of prev) {
+        if (a.type === 'loan_due' || a.id.startsWith('alert-loan-')) {
+          existingById.set(a.id, a);
+        }
+      }
+
+      const nonLoanAlerts = prev.filter(
+        (a) => a.type !== 'loan_due' && !a.id.startsWith('alert-loan-')
+      );
+
+      const nextLoanAlerts: NotificationAlert[] = [];
+      desiredAlerts.forEach((fresh, id) => {
+        const existing = existingById.get(id);
+        nextLoanAlerts.push(
+          existing ? { ...fresh, read: existing.read } : fresh
+        );
+      });
+
+      const prevLoanAlerts = prev.filter(
+        (a) => a.type === 'loan_due' || a.id.startsWith('alert-loan-')
+      );
+      const isSame =
+        prevLoanAlerts.length === nextLoanAlerts.length &&
+        prevLoanAlerts.every((a, i) => {
+          const b = nextLoanAlerts[i];
+          return (
+            b &&
+            a.id === b.id &&
+            a.title === b.title &&
+            a.message === b.message &&
+            a.severity === b.severity &&
+            a.read === b.read
+          );
+        });
+
+      if (isSame) return prev;
+      return [...nextLoanAlerts, ...nonLoanAlerts];
+    });
+  }, [loans, profile.language, profile.currency, todayKey]);
 
   useEffect(() => {
     localStorage.setItem(`${STORAGE_PREFIX}quotations`, JSON.stringify(quotations));
@@ -2413,6 +2631,239 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setManualInvoices((prev) => prev.filter((m) => m.id !== id));
     deleteManualInvoiceFromFirestore(id).catch(console.error);
     triggerSheetsBackup({ deletes: { manualInvoices: [id] } });
+    return true;
+  };
+
+  // MONEY LENDING (LOANS & REPAYMENTS) ACTIONS
+  const adjustLinkedAccountBalance = (accountId: string | undefined, delta: number) => {
+    const cleanId = accountId ? accountId.trim() : '';
+    const roundedDelta = roundMoney(delta);
+    if (!cleanId || roundedDelta === 0) return;
+    setAccounts((prev) =>
+      prev.map((acc) => {
+        if (acc.id !== cleanId) return acc;
+        const updatedAcc: Account = {
+          ...acc,
+          balance: roundMoney(acc.balance + roundedDelta),
+        };
+        saveAccountToFirestore(updatedAcc).catch(console.error);
+        return updatedAcc;
+      })
+    );
+    triggerSheetsBackup({ upserts: { accounts: [cleanId] } });
+  };
+
+  const generateLoanNumber = (): string => {
+    const dateStr = getTodayDateString().replace(/-/g, '');
+    const existingNums = new Set(rawLoans.map((l) => l.loanNumber.trim().toUpperCase()));
+    let seq = rawLoans.length + 101;
+    let candidate = `LN-${dateStr}-${seq}`;
+    while (existingNums.has(candidate.toUpperCase())) {
+      seq += 1;
+      candidate = `LN-${dateStr}-${seq}`;
+    }
+    return candidate;
+  };
+
+  const addLoan = (data: {
+    loanNumber?: string;
+    borrowerId?: string;
+    borrowerName: string;
+    borrowerPhone?: string;
+    principal: number;
+    interestRate: number;
+    interestType: LoanInterestType;
+    termMonths?: number;
+    startDate: string;
+    dueDate: string;
+    accountId?: string;
+    notes?: string;
+  }): Loan => {
+    const nowIso = new Date().toISOString();
+    const startDate = formatDateOnly(data.startDate || nowIso) || getTodayDateString();
+    const dueDate = formatDateOnly(data.dueDate || startDate) || startDate;
+    const metrics = computeLoanMetrics({
+      principal: data.principal,
+      interestRate: data.interestRate,
+      interestType: data.interestType,
+      termMonths: data.termMonths,
+      amountPaid: 0,
+      dueDate,
+    });
+    const loanNumber =
+      data.loanNumber && data.loanNumber.trim()
+        ? data.loanNumber.trim().slice(0, 60)
+        : generateLoanNumber();
+
+    const newLoan = normalizeLoanRecord({
+      id: `loan-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+      loanNumber,
+      borrowerId: data.borrowerId,
+      borrowerName: data.borrowerName,
+      borrowerPhone: data.borrowerPhone,
+      principal: metrics.principal,
+      interestRate: metrics.interestRate,
+      interestType: metrics.interestType,
+      termMonths: metrics.termMonths,
+      interestAmount: metrics.interestAmount,
+      totalDue: metrics.totalDue,
+      amountPaid: 0,
+      balance: metrics.totalDue,
+      startDate,
+      dueDate,
+      status: metrics.status,
+      accountId: data.accountId,
+      payments: [],
+      notes: data.notes,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+
+    setRawLoans((prev) => [newLoan, ...prev]);
+    saveLoanToFirestore(newLoan).catch(console.error);
+
+    if (newLoan.accountId && newLoan.principal > 0) {
+      adjustLinkedAccountBalance(newLoan.accountId, -newLoan.principal);
+    }
+
+    return newLoan;
+  };
+
+  const updateLoan = (
+    id: string,
+    updates: Partial<
+      Pick<
+        Loan,
+        | 'loanNumber'
+        | 'borrowerId'
+        | 'borrowerName'
+        | 'borrowerPhone'
+        | 'principal'
+        | 'interestRate'
+        | 'interestType'
+        | 'termMonths'
+        | 'startDate'
+        | 'dueDate'
+        | 'accountId'
+        | 'notes'
+      >
+    >
+  ) => {
+    const existing = rawLoans.find((l) => l.id === id);
+    if (!existing) return;
+
+    const nowIso = new Date().toISOString();
+    const prevAccountId = existing.accountId || '';
+    const nextAccountId =
+      updates.accountId !== undefined ? String(updates.accountId || '').trim() : prevAccountId;
+
+    const updated = normalizeLoanRecord({
+      ...existing,
+      ...updates,
+      accountId: nextAccountId,
+      payments: existing.payments || [],
+      updatedAt: nowIso,
+    });
+
+    setRawLoans((prev) => prev.map((l) => (l.id === id ? updated : l)));
+    saveLoanToFirestore(updated).catch(console.error);
+
+    // Keep linked cash/bank balance accurate when principal or account changes
+    if (prevAccountId && prevAccountId === nextAccountId) {
+      const diff = roundMoney(updated.principal - existing.principal);
+      if (diff !== 0) {
+        adjustLinkedAccountBalance(prevAccountId, -diff);
+      }
+    } else {
+      if (prevAccountId) {
+        adjustLinkedAccountBalance(prevAccountId, existing.principal);
+      }
+      if (nextAccountId) {
+        adjustLinkedAccountBalance(nextAccountId, -updated.principal);
+      }
+    }
+  };
+
+  const recordLoanRepayment = (
+    loanId: string,
+    payment: { amount: number; date: string; accountId?: string; note?: string }
+  ): boolean => {
+    const cleanAmount = roundMoney(Number(payment.amount) || 0);
+    if (cleanAmount <= 0) return false;
+    const existing = rawLoans.find((l) => l.id === loanId);
+    if (!existing) return false;
+
+    const currentPayments = normalizeLoanPayments(existing.payments, existing.startDate);
+    if (currentPayments.length >= MAX_LOAN_PAYMENTS) return false;
+
+    const cleanAccountId = payment.accountId ? payment.accountId.trim().slice(0, 128) : '';
+    const cleanNote = payment.note ? payment.note.trim().slice(0, 200) : '';
+    const newEntry: LoanPayment = {
+      id: `lpay-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+      amount: cleanAmount,
+      date: formatDateOnly(payment.date || getTodayDateString()) || getTodayDateString(),
+      ...(cleanAccountId ? { accountId: cleanAccountId } : {}),
+      ...(cleanNote ? { note: cleanNote } : {}),
+    };
+
+    const updated = normalizeLoanRecord({
+      ...existing,
+      payments: [...currentPayments, newEntry],
+      updatedAt: new Date().toISOString(),
+    });
+
+    setRawLoans((prev) => prev.map((l) => (l.id === loanId ? updated : l)));
+    saveLoanToFirestore(updated).catch(console.error);
+
+    if (cleanAccountId) {
+      adjustLinkedAccountBalance(cleanAccountId, cleanAmount);
+    }
+
+    return true;
+  };
+
+  const removeLoanPayment = (loanId: string, paymentId: string): boolean => {
+    const existing = rawLoans.find((l) => l.id === loanId);
+    if (!existing) return false;
+
+    const currentPayments = normalizeLoanPayments(existing.payments, existing.startDate);
+    const removed = currentPayments.find((p) => p.id === paymentId);
+    if (!removed) return false;
+
+    const updated = normalizeLoanRecord({
+      ...existing,
+      payments: currentPayments.filter((p) => p.id !== paymentId),
+      updatedAt: new Date().toISOString(),
+    });
+
+    setRawLoans((prev) => prev.map((l) => (l.id === loanId ? updated : l)));
+    saveLoanToFirestore(updated).catch(console.error);
+
+    if (removed.accountId) {
+      adjustLinkedAccountBalance(removed.accountId, -removed.amount);
+    }
+
+    return true;
+  };
+
+  const deleteLoan = (id: string, reverseAccountBalances = false): boolean => {
+    const target = rawLoans.find((l) => l.id === id);
+    if (!target) return false;
+
+    if (reverseAccountBalances) {
+      if (target.accountId && target.principal > 0) {
+        adjustLinkedAccountBalance(target.accountId, target.principal);
+      }
+      const payments = normalizeLoanPayments(target.payments, target.startDate);
+      for (const p of payments) {
+        if (p.accountId && p.amount > 0) {
+          adjustLinkedAccountBalance(p.accountId, -p.amount);
+        }
+      }
+    }
+
+    setRawLoans((prev) => prev.filter((l) => l.id !== id));
+    deleteLoanFromFirestore(id).catch(console.error);
     return true;
   };
 
@@ -3326,6 +3777,13 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   };
 
   const dismissAlert = (id: string) => {
+    if (id.startsWith('alert-loan-')) {
+      dismissedLoanAlertsRef.current.add(id);
+      try {
+        const trimmed = Array.from(dismissedLoanAlertsRef.current).slice(-200);
+        localStorage.setItem(`${STORAGE_PREFIX}dismissedLoanAlerts`, JSON.stringify(trimmed));
+      } catch {}
+    }
     setAlerts((prev) => prev.filter((a) => a.id !== id));
   };
 
@@ -3649,6 +4107,9 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         unlockScreen,
         sales,
         manualInvoices,
+        loans,
+        overdueLoansCount,
+        dueSoonLoansCount,
         quotations,
         purchaseOrders,
         products,
@@ -3672,6 +4133,12 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         addManualInvoice,
         updateManualInvoice,
         deleteManualInvoice,
+        generateLoanNumber,
+        addLoan,
+        updateLoan,
+        recordLoanRepayment,
+        removeLoanPayment,
+        deleteLoan,
         addQuotation,
         updateQuotation,
         deleteQuotation,
