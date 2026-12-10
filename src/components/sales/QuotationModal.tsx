@@ -22,6 +22,7 @@ import {
   Layers,
   User,
   MapPin,
+  Pencil,
 } from 'lucide-react';
 import { BarcodeScannerModal } from '../common/BarcodeScannerModal';
 import { jsPDF } from 'jspdf';
@@ -32,6 +33,7 @@ interface QuotationModalProps {
   isOpen: boolean;
   onClose: () => void;
   quotationToView?: Quotation | null;
+  initialMode?: 'view' | 'edit';
   onQuotationConverted?: (sale: Sale) => void;
 }
 
@@ -39,6 +41,7 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
   isOpen,
   onClose,
   quotationToView,
+  initialMode = 'view',
   onQuotationConverted,
 }) => {
   const {
@@ -54,7 +57,10 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
     t,
   } = useBusiness();
 
-  const isViewMode = Boolean(quotationToView);
+  const isStoreOwner = currentRole === 'owner' && (!currentUser || currentUser.role === 'owner');
+  const [isEditingExisting, setIsEditingExisting] = useState<boolean>(false);
+  const isEditMode = Boolean(quotationToView && isEditingExisting && isStoreOwner);
+  const isViewMode = Boolean(quotationToView) && !isEditMode;
 
   // Mobile navigation tab to prevent any awkward scrolling on small screens
   const [activeMobileTab, setActiveMobileTab] = useState<'items' | 'summary'>('items');
@@ -97,6 +103,8 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
   const [discountPercent, setDiscountPercent] = useState<number>(0);
   const [taxPercent, setTaxPercent] = useState<number>(profile.taxRate || 0);
   const [validDays, setValidDays] = useState<number>(15);
+  const [editValidUntil, setEditValidUntil] = useState<string>('');
+  const [editStatus, setEditStatus] = useState<Quotation['status']>('sent');
   const [notes, setNotes] = useState<string>('');
   const [includeBankDetails, setIncludeBankDetails] = useState<boolean>(false);
   const [selectedBankIds, setSelectedBankIds] = useState<string[]>([]);
@@ -117,6 +125,137 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
   useEffect(() => {
     setViewIncludeBankDetails(Boolean(quotationToView?.includeBankDetails));
   }, [quotationToView?.id, quotationToView?.includeBankDetails]);
+
+  const populateFormFromQuotation = (q: Quotation) => {
+    const matchedCust = q.customerId
+      ? customers.find((c) => c.id === q.customerId)
+      : undefined;
+    const isWalkInName =
+      !q.customerName ||
+      q.customerName.toLowerCase() === 'walk-in customer' ||
+      q.customerName.toLowerCase() === 'cliente balcão';
+
+    if (matchedCust) {
+      setCustomerId(matchedCust.id);
+      setCustomCustomerName('');
+      setCustomCustomerPhone('');
+    } else if (!isWalkInName) {
+      setCustomerId('new');
+      setCustomCustomerName(q.customerName);
+      setCustomCustomerPhone(q.customerPhone || '');
+    } else {
+      setCustomerId('walk-in');
+      setCustomCustomerName('');
+      setCustomCustomerPhone('');
+    }
+
+    setCustomCustomerNuit(q.customerNuit || '');
+    setCustomCustomerAddress(q.customerAddress || '');
+    setShowWalkInDetails(false);
+
+    setSelectedItems(
+      q.items.map((item) => ({
+        productId: item.productId,
+        productName: item.productName,
+        isCustom: !products.some((p) => p.id === item.productId),
+        quantity: item.quantity,
+        unitPrice: item.unitPrice,
+      }))
+    );
+
+    const sub =
+      q.subtotal || q.items.reduce((sum, item) => sum + item.subtotal, 0);
+    const discPct =
+      sub > 0 && q.discountAmount > 0
+        ? Number(((q.discountAmount / sub) * 100).toFixed(2))
+        : 0;
+    const taxable = Math.max(0, sub - (q.discountAmount || 0));
+    const txPct =
+      taxable > 0 && q.taxAmount > 0
+        ? Number(((q.taxAmount / taxable) * 100).toFixed(2))
+        : 0;
+
+    setDiscountPercent(discPct);
+    setTaxPercent(txPct);
+    setEditValidUntil(q.validUntil ? q.validUntil.slice(0, 10) : new Date().toISOString().slice(0, 10));
+    setEditStatus(q.status);
+    setNotes(q.notes || '');
+
+    const hasBanks = Boolean(q.includeBankDetails);
+    setIncludeBankDetails(hasBanks);
+    if (hasBanks && q.bankDetails && q.bankDetails.length > 0) {
+      const matchedIds = q.bankDetails
+        .map((b) => {
+          const match = configuredBankDetails.find(
+            (cb) =>
+              cb.id === b.id ||
+              (cb.accountNumber && cb.accountNumber === b.accountNumber)
+          );
+          return match?.id;
+        })
+        .filter((id): id is string => Boolean(id));
+      setSelectedBankIds(
+        matchedIds.length > 0 ? matchedIds : configuredBankDetails.map((b) => b.id)
+      );
+    } else if (hasBanks) {
+      setSelectedBankIds(configuredBankDetails.map((b) => b.id));
+    } else {
+      setSelectedBankIds([]);
+    }
+
+    setProductSearchTerm('');
+    setIsCatalogExpanded(false);
+    setIsCustomItemOpen(false);
+    setCustomItemName('');
+    setCustomItemQty('1');
+    setCustomItemPrice('');
+    setErrorMsg('');
+    setActiveMobileTab('items');
+  };
+
+  useEffect(() => {
+    if (!isOpen) {
+      setIsEditingExisting(false);
+      return;
+    }
+
+    if (quotationToView && initialMode === 'edit' && isStoreOwner) {
+      populateFormFromQuotation(quotationToView);
+      setIsEditingExisting(true);
+    } else if (!quotationToView) {
+      setIsEditingExisting(false);
+      setCustomerId('walk-in');
+      setCustomCustomerName('');
+      setCustomCustomerPhone('');
+      setCustomCustomerNuit('');
+      setCustomCustomerAddress('');
+      setShowWalkInDetails(false);
+      setSelectedItems([]);
+      setProductSearchTerm('');
+      setIsCatalogExpanded(false);
+      setIsCustomItemOpen(false);
+      setCustomItemName('');
+      setCustomItemQty('1');
+      setCustomItemPrice('');
+      setDiscountPercent(0);
+      setTaxPercent(profile.taxRate || 0);
+      setValidDays(15);
+      setNotes('');
+      setIncludeBankDetails(false);
+      setSelectedBankIds([]);
+      setErrorMsg('');
+      setActiveMobileTab('items');
+    } else {
+      setIsEditingExisting(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, quotationToView?.id, initialMode, isStoreOwner]);
+
+  const handleStartEdit = () => {
+    if (!quotationToView || !isStoreOwner) return;
+    populateFormFromQuotation(quotationToView);
+    setIsEditingExisting(true);
+  };
 
   const effectiveViewBankDetails = useMemo<BankDetail[]>(() => {
     const savedBanks = (quotationToView?.bankDetails || []).filter(
@@ -379,6 +518,31 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
         )
       : [];
 
+    if (isEditMode && quotationToView) {
+      if (!isStoreOwner) return;
+      updateQuotation(quotationToView.id, {
+        customerId: finalCustomerId,
+        customerName: finalCustomerName,
+        customerPhone,
+        customerNuit,
+        customerAddress,
+        items: quoteItems,
+        subtotal,
+        discountAmount,
+        taxAmount,
+        total: grandTotal,
+        status: quotationToView.status === 'converted' ? 'converted' : editStatus,
+        validUntil: editValidUntil || quotationToView.validUntil,
+        cashierName: quotationToView.cashierName || finalCashierName,
+        notes: notes.trim() || undefined,
+        includeBankDetails: includeBankDetails && chosenBanks.length > 0,
+        bankDetails: chosenBanks,
+      });
+
+      handleClose();
+      return;
+    }
+
     addQuotation({
       customerId: finalCustomerId,
       customerName: finalCustomerName,
@@ -402,6 +566,7 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
   };
 
   const handleClose = () => {
+    setIsEditingExisting(false);
     setCustomerId('walk-in');
     setCustomCustomerName('');
     setCustomCustomerPhone('');
@@ -773,12 +938,20 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
                   <h2 className="text-xs sm:text-base font-bold text-white truncate">
                     {isViewMode
                       ? `${language === 'pt' ? 'Orçamento' : 'Quotation'} ${quotationToView?.quotationNumber}`
+                      : isEditMode
+                      ? `${language === 'pt' ? 'Editar Orçamento' : 'Edit Quotation'} ${quotationToView?.quotationNumber}`
                       : language === 'pt'
                       ? 'Novo Orçamento Comercial'
                       : 'New Quotation / Estimate'}
                   </h2>
                   <span className="hidden sm:inline-flex px-2 py-0.5 rounded-full text-[10px] font-semibold bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
-                    {isViewMode ? 'Preview & Print' : 'Estimate Draft'}
+                    {isViewMode
+                      ? 'Preview & Print'
+                      : isEditMode
+                      ? language === 'pt'
+                        ? 'Modo Edição'
+                        : 'Owner Edit'
+                      : 'Estimate Draft'}
                   </span>
                 </div>
               </div>
@@ -1051,6 +1224,17 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
               </div>
 
               <div className="flex items-center gap-2">
+                {isStoreOwner && (
+                  <button
+                    type="button"
+                    onClick={handleStartEdit}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-200 text-slate-700 text-xs font-semibold cursor-pointer no-print"
+                  >
+                    <Pencil className="w-3.5 h-3.5 text-indigo-600" />
+                    <span>{language === 'pt' ? 'Editar' : 'Edit'}</span>
+                  </button>
+                )}
+
                 {quotationToView.status !== 'converted' ? (
                   <button
                     type="button"
@@ -1802,30 +1986,64 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
                     {language === 'pt' ? 'Condições do Orçamento' : 'Quotation Parameters'}
                   </span>
 
-                  {/* Validity Period */}
-                  <div className="bg-white p-2.5 rounded-xl border border-slate-200 flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <Calendar className="w-4 h-4 text-indigo-600 shrink-0" />
+                  {/* Validity Period (or Validity Date + Status in Edit Mode) */}
+                  {isEditMode ? (
+                    <div className="grid grid-cols-2 gap-2 bg-white p-2.5 rounded-xl border border-slate-200">
                       <div>
-                        <div className="text-xs font-bold text-slate-800">
-                          {language === 'pt' ? 'Validade da Proposta' : 'Offer Validity'}
-                        </div>
-                        <div className="text-[10px] text-slate-400">
-                          {language === 'pt' ? 'Período de preço garantido' : 'Guaranteed pricing period'}
-                        </div>
+                        <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block mb-1">
+                          {language === 'pt' ? 'Válido Até' : 'Valid Until'}
+                        </label>
+                        <input
+                          type="date"
+                          value={editValidUntil}
+                          onChange={(e) => setEditValidUntil(e.target.value)}
+                          className="w-full p-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg font-semibold text-slate-800"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block mb-1">
+                          {language === 'pt' ? 'Estado' : 'Status'}
+                        </label>
+                        <select
+                          value={editStatus}
+                          disabled={quotationToView?.status === 'converted'}
+                          onChange={(e) => setEditStatus(e.target.value as Quotation['status'])}
+                          className="w-full p-1.5 text-xs font-semibold bg-slate-50 border border-slate-200 rounded-lg text-slate-800 disabled:opacity-60"
+                        >
+                          <option value="sent">{language === 'pt' ? 'Enviado' : 'Sent'}</option>
+                          <option value="accepted">{language === 'pt' ? 'Aceite' : 'Accepted'}</option>
+                          <option value="declined">{language === 'pt' ? 'Recusado' : 'Declined'}</option>
+                          {quotationToView?.status === 'converted' && (
+                            <option value="converted">{language === 'pt' ? 'Convertido' : 'Converted'}</option>
+                          )}
+                        </select>
                       </div>
                     </div>
-                    <select
-                      value={validDays}
-                      onChange={(e) => setValidDays(parseInt(e.target.value) || 15)}
-                      className="p-1.5 text-xs font-semibold bg-slate-50 border border-slate-200 rounded-lg text-slate-800"
-                    >
-                      <option value={7}>7 {language === 'pt' ? 'Dias' : 'Days'}</option>
-                      <option value={15}>15 {language === 'pt' ? 'Dias' : 'Days'}</option>
-                      <option value={30}>30 {language === 'pt' ? 'Dias' : 'Days'}</option>
-                      <option value={60}>60 {language === 'pt' ? 'Dias' : 'Days'}</option>
-                    </select>
-                  </div>
+                  ) : (
+                    <div className="bg-white p-2.5 rounded-xl border border-slate-200 flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <Calendar className="w-4 h-4 text-indigo-600 shrink-0" />
+                        <div>
+                          <div className="text-xs font-bold text-slate-800">
+                            {language === 'pt' ? 'Validade da Proposta' : 'Offer Validity'}
+                          </div>
+                          <div className="text-[10px] text-slate-400">
+                            {language === 'pt' ? 'Período de preço garantido' : 'Guaranteed pricing period'}
+                          </div>
+                        </div>
+                      </div>
+                      <select
+                        value={validDays}
+                        onChange={(e) => setValidDays(parseInt(e.target.value) || 15)}
+                        className="p-1.5 text-xs font-semibold bg-slate-50 border border-slate-200 rounded-lg text-slate-800"
+                      >
+                        <option value={7}>7 {language === 'pt' ? 'Dias' : 'Days'}</option>
+                        <option value={15}>15 {language === 'pt' ? 'Dias' : 'Days'}</option>
+                        <option value={30}>30 {language === 'pt' ? 'Dias' : 'Days'}</option>
+                        <option value={60}>60 {language === 'pt' ? 'Dias' : 'Days'}</option>
+                      </select>
+                    </div>
+                  )}
 
                   {/* Discount & Tax */}
                   <div className="grid grid-cols-2 gap-2 bg-white p-2.5 rounded-xl border border-slate-200">
@@ -1985,7 +2203,14 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
                   >
                     <FileText className="w-4 h-4" />
                     <span>
-                      {language === 'pt' ? 'Salvar Orçamento' : 'Save Quotation'} ({profile.currency}{grandTotal.toLocaleString()})
+                      {isEditMode
+                        ? language === 'pt'
+                          ? 'Atualizar Orçamento'
+                          : 'Update Quotation'
+                        : language === 'pt'
+                        ? 'Salvar Orçamento'
+                        : 'Save Quotation'}{' '}
+                      ({profile.currency}{grandTotal.toLocaleString()})
                     </span>
                   </button>
                 </div>

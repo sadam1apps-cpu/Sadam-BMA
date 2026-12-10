@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { useBusiness } from '../../context/BusinessContext';
 import { InvoiceItem, Sale } from '../../types';
 import {
@@ -31,12 +31,16 @@ interface NewSaleModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSaleCreated: (sale: Sale) => void;
+  saleToEdit?: Sale | null;
+  onSaleUpdated?: (sale: Sale) => void;
 }
 
 export const NewSaleModal: React.FC<NewSaleModalProps> = ({
   isOpen,
   onClose,
   onSaleCreated,
+  saleToEdit,
+  onSaleUpdated,
 }) => {
   const {
     profile,
@@ -44,6 +48,7 @@ export const NewSaleModal: React.FC<NewSaleModalProps> = ({
     customers,
     currentUser,
     addSale,
+    updateSale,
     addQuotation,
     addCustomer,
     currentRole,
@@ -51,6 +56,9 @@ export const NewSaleModal: React.FC<NewSaleModalProps> = ({
     language,
     t,
   } = useBusiness();
+
+  const isStoreOwner = currentRole === 'owner' && (!currentUser || currentUser.role === 'owner');
+  const isEditMode = Boolean(saleToEdit && isStoreOwner);
 
   const [customerId, setCustomerId] = useState<string>('walk-in'); // default Walk-in Customer
   const [customCustomerName, setCustomCustomerName] = useState<string>('');
@@ -116,6 +124,106 @@ export const NewSaleModal: React.FC<NewSaleModalProps> = ({
     }
     return list;
   }, [products, productSearchTerm, selectedCategory]);
+
+  const originalSaleQtyMap = useMemo(() => {
+    const map = new Map<string, number>();
+    if (isEditMode && saleToEdit) {
+      saleToEdit.items.forEach((it) => {
+        map.set(it.productId, (map.get(it.productId) || 0) + it.quantity);
+      });
+    }
+    return map;
+  }, [isEditMode, saleToEdit]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+
+    if (saleToEdit && isStoreOwner) {
+      const matchedCustomer = saleToEdit.customerId
+        ? customers.find((c) => c.id === saleToEdit.customerId)
+        : undefined;
+      const isWalkInName =
+        !saleToEdit.customerName ||
+        saleToEdit.customerName.toLowerCase() === 'walk-in customer' ||
+        saleToEdit.customerName.toLowerCase() === 'cliente balcão';
+
+      if (matchedCustomer) {
+        setCustomerId(matchedCustomer.id);
+        setCustomCustomerName('');
+        setCustomCustomerPhone('');
+      } else if (!isWalkInName) {
+        setCustomerId('new');
+        setCustomCustomerName(saleToEdit.customerName);
+        setCustomCustomerPhone(saleToEdit.customerPhone || '');
+      } else {
+        setCustomerId('walk-in');
+        setCustomCustomerName('');
+        setCustomCustomerPhone('');
+      }
+      setSaveClientToSystem(false);
+
+      setSelectedItems(
+        saleToEdit.items.map((item) => ({
+          productId: item.productId,
+          productName: item.productName,
+          isCustom: !products.some((p) => p.id === item.productId),
+          quantity: item.quantity,
+          unitPrice: item.unitPrice,
+        }))
+      );
+
+      const sub =
+        saleToEdit.subtotal ||
+        saleToEdit.items.reduce((sum, item) => sum + item.subtotal, 0);
+      const discPct =
+        sub > 0 && saleToEdit.discountAmount > 0
+          ? Number(((saleToEdit.discountAmount / sub) * 100).toFixed(2))
+          : 0;
+      const taxable = Math.max(0, sub - (saleToEdit.discountAmount || 0));
+      const txPct =
+        taxable > 0 && saleToEdit.taxAmount > 0
+          ? Number(((saleToEdit.taxAmount / taxable) * 100).toFixed(2))
+          : 0;
+
+      setDiscountPercent(discPct);
+      setTaxPercent(txPct);
+      setPaymentMethod(
+        saleToEdit.paymentMethod === 'bank_transfer' ||
+          saleToEdit.paymentMethod === 'pos_card' ||
+          saleToEdit.paymentMethod === 'credit'
+          ? saleToEdit.paymentMethod
+          : 'cash'
+      );
+      setAmountPaidInput(String(saleToEdit.amountPaid ?? 0));
+      setNotes(saleToEdit.notes || '');
+      setProductSearchTerm('');
+      setIsCatalogExpanded(false);
+      setIsCustomItemOpen(false);
+      setCustomItemName('');
+      setCustomItemQty('1');
+      setCustomItemPrice('');
+      setErrorMsg('');
+    } else {
+      setCustomerId('walk-in');
+      setCustomCustomerName('');
+      setCustomCustomerPhone('');
+      setSaveClientToSystem(false);
+      setSelectedItems([]);
+      setProductSearchTerm('');
+      setIsCatalogExpanded(false);
+      setIsCustomItemOpen(false);
+      setCustomItemName('');
+      setCustomItemQty('1');
+      setCustomItemPrice('');
+      setDiscountPercent(0);
+      setTaxPercent(0);
+      setPaymentMethod('cash');
+      setAmountPaidInput('');
+      setNotes('');
+      setErrorMsg('');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, saleToEdit?.id, isStoreOwner]);
 
   if (!isOpen) return null;
 
@@ -295,15 +403,18 @@ export const NewSaleModal: React.FC<NewSaleModalProps> = ({
       return;
     }
 
-    // Check stock quantities (catalog products only)
+    // Check stock quantities (catalog products only; include existing qty if editing)
     for (const item of selectedItems) {
       if (item.isCustom) continue;
       const prod = products.find((p) => p.id === item.productId);
-      if (prod && item.quantity > prod.stock) {
-        setErrorMsg(
-          `Requested quantity for "${prod.name}" (${item.quantity}) exceeds currently available stock (${prod.stock}).`
-        );
-        return;
+      if (prod) {
+        const availableStock = prod.stock + (originalSaleQtyMap.get(prod.id) || 0);
+        if (item.quantity > availableStock) {
+          setErrorMsg(
+            `Requested quantity for "${prod.name}" (${item.quantity}) exceeds currently available stock (${availableStock}).`
+          );
+          return;
+        }
       }
     }
 
@@ -359,6 +470,31 @@ export const NewSaleModal: React.FC<NewSaleModalProps> = ({
       profile.businessName ||
       profile.name ||
       '';
+
+    if (isEditMode && saleToEdit) {
+      const updatedSale = updateSale(saleToEdit.id, {
+        customerId: finalCustomerId,
+        customerName: finalCustomerName,
+        customerPhone,
+        items: invoiceItems,
+        subtotal,
+        discountAmount,
+        taxAmount,
+        total: grandTotal,
+        amountPaid: Math.min(numericAmountPaid, grandTotal),
+        balanceDue,
+        paymentMethod,
+        paymentStatus,
+        cashierName: saleToEdit.cashierName || finalCashierName,
+        notes: notes.trim() || undefined,
+      });
+
+      if (updatedSale && onSaleUpdated) {
+        onSaleUpdated(updatedSale);
+      }
+      handleClose();
+      return;
+    }
 
     const createdSale = addSale({
       customerId: finalCustomerId,
@@ -486,10 +622,12 @@ export const NewSaleModal: React.FC<NewSaleModalProps> = ({
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <h2 className="text-xs sm:text-base font-bold text-white truncate">
-                  {t.newSaleTitle}
+                  {isEditMode
+                    ? `${language === 'pt' ? 'Editar Fatura' : 'Edit Invoice'} #${saleToEdit?.invoiceNumber}`
+                    : t.newSaleTitle}
                 </h2>
                 <span className="hidden sm:inline-flex px-2 py-0.5 rounded-full text-[10px] font-semibold bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
-                  POS Terminal
+                  {isEditMode ? (language === 'pt' ? 'Modo Edição' : 'Owner Edit') : 'POS Terminal'}
                 </span>
               </div>
             </div>
@@ -1023,7 +1161,10 @@ export const NewSaleModal: React.FC<NewSaleModalProps> = ({
                       const prod = products.find((p) => p.id === item.productId);
                       const isCustom = Boolean(item.isCustom || !prod);
                       const lineTotal = item.quantity * item.unitPrice;
-                      const hasStockWarning = !isCustom && prod ? item.quantity > prod.stock : false;
+                      const availableStock = prod
+                        ? prod.stock + (originalSaleQtyMap.get(prod.id) || 0)
+                        : 0;
+                      const hasStockWarning = !isCustom && prod ? item.quantity > availableStock : false;
 
                       return (
                         <div
@@ -1053,7 +1194,7 @@ export const NewSaleModal: React.FC<NewSaleModalProps> = ({
                                   </span>
                                   {hasStockWarning && prod && (
                                     <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-rose-100 text-rose-700">
-                                      Exceeds Stock ({prod.stock})
+                                      Exceeds Stock ({availableStock})
                                     </span>
                                   )}
                                 </div>
@@ -1079,7 +1220,7 @@ export const NewSaleModal: React.FC<NewSaleModalProps> = ({
                               <input
                                 type="number"
                                 min="1"
-                                max={!isCustom && prod ? prod.stock : undefined}
+                                max={!isCustom && prod ? availableStock : undefined}
                                 value={item.quantity}
                                 onChange={(e) =>
                                   handleUpdateQuantity(idx, parseInt(e.target.value) || 1)
@@ -1230,8 +1371,11 @@ export const NewSaleModal: React.FC<NewSaleModalProps> = ({
                         type="number"
                         min="0"
                         max="100"
+                        step="any"
                         value={discountPercent}
-                        onChange={(e) => setDiscountPercent(Math.max(0, parseInt(e.target.value) || 0))}
+                        onChange={(e) =>
+                          setDiscountPercent(Math.max(0, Math.min(100, parseFloat(e.target.value) || 0)))
+                        }
                         className="w-12 text-right border border-slate-300 rounded px-1 py-0.2 bg-white font-semibold text-xs"
                       />
                       <span className="text-emerald-600 font-semibold">
@@ -1248,8 +1392,11 @@ export const NewSaleModal: React.FC<NewSaleModalProps> = ({
                       type="number"
                       min="0"
                       max="100"
+                      step="any"
                       value={taxPercent}
-                      onChange={(e) => setTaxPercent(Math.max(0, parseInt(e.target.value) || 0))}
+                      onChange={(e) =>
+                        setTaxPercent(Math.max(0, Math.min(100, parseFloat(e.target.value) || 0)))
+                      }
                       className="w-12 text-right border border-slate-300 rounded px-1 py-0.2 bg-white font-semibold text-xs"
                     />
                     <span>+{profile.currency}{taxAmount.toLocaleString()}</span>
@@ -1291,24 +1438,35 @@ export const NewSaleModal: React.FC<NewSaleModalProps> = ({
               >
                 {t.cancel}
               </button>
-              <button
-                type="button"
-                onClick={handleSaveAsQuotation}
-                disabled={selectedItems.length === 0}
-                className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs sm:text-sm font-bold border border-slate-200 transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
-                title="Save items as a price quotation without recording sale"
-              >
-                <FileText className="w-4 h-4 text-indigo-600" />
-                <span className="hidden sm:inline">{language === 'pt' ? 'Guardar Orçamento' : 'Save as Quote'}</span>
-                <span className="sm:hidden">{language === 'pt' ? 'Orçamento' : 'Quote'}</span>
-              </button>
+              {!isEditMode && (
+                <button
+                  type="button"
+                  onClick={handleSaveAsQuotation}
+                  disabled={selectedItems.length === 0}
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs sm:text-sm font-bold border border-slate-200 transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+                  title="Save items as a price quotation without recording sale"
+                >
+                  <FileText className="w-4 h-4 text-indigo-600" />
+                  <span className="hidden sm:inline">{language === 'pt' ? 'Guardar Orçamento' : 'Save as Quote'}</span>
+                  <span className="sm:hidden">{language === 'pt' ? 'Orçamento' : 'Quote'}</span>
+                </button>
+              )}
               <button
                 type="submit"
                 disabled={selectedItems.length === 0}
                 className="flex-1 inline-flex items-center justify-center gap-1.5 px-4 py-2.5 bg-indigo-600 hover:bg-indigo-500 active:bg-indigo-700 text-white rounded-xl text-xs sm:text-sm font-bold shadow-md shadow-indigo-600/25 transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 <FileCheck className="w-4 h-4" />
-                <span>{language === 'pt' ? 'Concluir Venda' : 'Complete Sale'} ({profile.currency}{grandTotal.toLocaleString()})</span>
+                <span>
+                  {isEditMode
+                    ? language === 'pt'
+                      ? 'Atualizar Fatura'
+                      : 'Update Invoice'
+                    : language === 'pt'
+                    ? 'Concluir Venda'
+                    : 'Complete Sale'}{' '}
+                  ({profile.currency}{grandTotal.toLocaleString()})
+                </span>
               </button>
             </div>
 

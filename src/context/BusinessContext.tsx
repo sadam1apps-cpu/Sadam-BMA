@@ -241,6 +241,10 @@ interface BusinessContextType {
   updateQuotation: (id: string, updates: Partial<Quotation>) => void;
   deleteQuotation: (id: string) => boolean;
   convertQuotationToSale: (quotationId: string) => Sale | null;
+  updateSale: (
+    saleId: string,
+    updatedData: Omit<Sale, 'id' | 'invoiceNumber' | 'timestamp'> & { timestamp?: string }
+  ) => Sale | null;
   addPurchaseOrder: (poData: Omit<PurchaseOrder, 'id' | 'poNumber' | 'timestamp'>) => PurchaseOrder;
   updatePurchaseOrder: (id: string, updates: Partial<PurchaseOrder>) => void;
   deletePurchaseOrder: (id: string) => boolean;
@@ -2531,6 +2535,177 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     return true;
   };
 
+  // OWNER-ONLY UPDATE SALE (Reconciles stock, account balances, and customer debt/spend)
+  const updateSale = (
+    saleId: string,
+    updatedData: Omit<Sale, 'id' | 'invoiceNumber' | 'timestamp'> & { timestamp?: string }
+  ): Sale | null => {
+    if (currentRole !== 'owner' || (currentUser && currentUser.role !== 'owner')) {
+      return null;
+    }
+
+    const oldSale = sales.find((s) => s.id === saleId);
+    if (!oldSale) return null;
+
+    const editTimestamp = new Date().toISOString();
+    const updatedSale: Sale = {
+      ...oldSale,
+      ...updatedData,
+      id: oldSale.id,
+      invoiceNumber: oldSale.invoiceNumber,
+      timestamp: updatedData.timestamp || oldSale.timestamp,
+    };
+
+    const getSaleAccountId = (method: Sale['paymentMethod']): string => {
+      if (method === 'bank_transfer') return 'acc-bank';
+      if (method === 'pos_card') return 'acc-pos';
+      return 'acc-cash';
+    };
+
+    // 1. Reconcile product inventory & stock movement deltas
+    const oldQtyMap = new Map<string, number>();
+    oldSale.items.forEach((it) => {
+      oldQtyMap.set(it.productId, (oldQtyMap.get(it.productId) || 0) + it.quantity);
+    });
+    const newQtyMap = new Map<string, number>();
+    updatedSale.items.forEach((it) => {
+      newQtyMap.set(it.productId, (newQtyMap.get(it.productId) || 0) + it.quantity);
+    });
+
+    const newStockMovements: StockMovement[] = [];
+    const modifiedProducts: Product[] = [];
+    const nextProducts = products.map((prod) => {
+      const oldQty = oldQtyMap.get(prod.id) || 0;
+      const newQty = newQtyMap.get(prod.id) || 0;
+      const delta = newQty - oldQty; // positive = more sold; negative = returned to stock
+      if (delta === 0) return prod;
+
+      const nextStock = Math.max(0, prod.stock - delta);
+      const sm: StockMovement = {
+        id: `sm-${Date.now()}-${prod.id}-${Math.random().toString(36).slice(2, 5)}`,
+        productId: prod.id,
+        productName: prod.name,
+        type: delta > 0 ? 'sale' : 'return',
+        quantity: -delta,
+        previousStock: prod.stock,
+        newStock: nextStock,
+        reason: `Invoice ${oldSale.invoiceNumber} updated`,
+        timestamp: editTimestamp,
+        performedBy:
+          updatedSale.cashierName ||
+          currentUser?.name ||
+          profile.ownerName ||
+          profile.businessName ||
+          profile.name ||
+          '',
+      };
+      newStockMovements.push(sm);
+      const nextProd = { ...prod, stock: nextStock, updatedAt: editTimestamp };
+      modifiedProducts.push(nextProd);
+      return nextProd;
+    });
+
+    if (modifiedProducts.length > 0) {
+      setProducts(nextProducts);
+    }
+    if (newStockMovements.length > 0) {
+      setStockMovements((prev) => [...newStockMovements, ...prev]);
+    }
+
+    // 2. Reconcile cash/bank/POS account balances
+    const accountDeltas = new Map<string, number>();
+    if ((oldSale.amountPaid || 0) > 0) {
+      const oldAccId = getSaleAccountId(oldSale.paymentMethod);
+      accountDeltas.set(oldAccId, (accountDeltas.get(oldAccId) || 0) - oldSale.amountPaid);
+    }
+    if ((updatedSale.amountPaid || 0) > 0) {
+      const newAccId = getSaleAccountId(updatedSale.paymentMethod);
+      accountDeltas.set(newAccId, (accountDeltas.get(newAccId) || 0) + updatedSale.amountPaid);
+    }
+
+    const modifiedAccounts: Account[] = [];
+    if (accountDeltas.size > 0) {
+      const nextAccounts = accounts.map((acc) => {
+        const delta = accountDeltas.get(acc.id) || 0;
+        if (delta === 0) return acc;
+        const nextAcc = { ...acc, balance: Math.max(0, acc.balance + delta) };
+        modifiedAccounts.push(nextAcc);
+        return nextAcc;
+      });
+      if (modifiedAccounts.length > 0) {
+        setAccounts(nextAccounts);
+      }
+    }
+
+    // 3. Reconcile customer debt & totalSpent
+    const oldCustId = oldSale.customerId || '';
+    const newCustId = updatedSale.customerId || '';
+    const modifiedCustomers: Customer[] = [];
+
+    if (oldCustId || newCustId) {
+      const nextCustomers = customers.map((c) => {
+        if (oldCustId === newCustId && c.id === newCustId) {
+          const debtDelta = (updatedSale.balanceDue || 0) - (oldSale.balanceDue || 0);
+          const spentDelta = (updatedSale.total || 0) - (oldSale.total || 0);
+          if (debtDelta === 0 && spentDelta === 0) return c;
+          const nextCust: Customer = {
+            ...c,
+            outstandingDebt: Math.max(0, c.outstandingDebt + debtDelta),
+            totalSpent: Math.max(0, c.totalSpent + spentDelta),
+            lastPurchaseDate: editTimestamp,
+          };
+          modifiedCustomers.push(nextCust);
+          return nextCust;
+        }
+        if (c.id === oldCustId) {
+          const nextCust: Customer = {
+            ...c,
+            outstandingDebt: Math.max(0, c.outstandingDebt - (oldSale.balanceDue || 0)),
+            totalSpent: Math.max(0, c.totalSpent - (oldSale.total || 0)),
+          };
+          modifiedCustomers.push(nextCust);
+          return nextCust;
+        }
+        if (c.id === newCustId) {
+          const nextCust: Customer = {
+            ...c,
+            outstandingDebt: Math.max(0, c.outstandingDebt + (updatedSale.balanceDue || 0)),
+            totalSpent: Math.max(0, c.totalSpent + (updatedSale.total || 0)),
+            lastPurchaseDate: editTimestamp,
+          };
+          modifiedCustomers.push(nextCust);
+          return nextCust;
+        }
+        return c;
+      });
+      if (modifiedCustomers.length > 0) {
+        setCustomers(nextCustomers);
+      }
+    }
+
+    // 4. Update sale record
+    setSales((prev) => prev.map((s) => (s.id === saleId ? updatedSale : s)));
+
+    // 5. Persist all changes to Firestore & queue Sheets backup
+    saveSaleToFirestore(updatedSale).catch(console.error);
+    modifiedProducts.forEach((p) => saveProductToFirestore(p).catch(console.error));
+    newStockMovements.forEach((sm) => saveStockMovementToFirestore(sm).catch(console.error));
+    modifiedAccounts.forEach((a) => saveAccountToFirestore(a).catch(console.error));
+    modifiedCustomers.forEach((c) => saveCustomerToFirestore(c).catch(console.error));
+
+    triggerSheetsBackup({
+      upserts: {
+        sales: [updatedSale.id],
+        ...(modifiedProducts.length > 0 ? { products: modifiedProducts.map((p) => p.id) } : {}),
+        ...(newStockMovements.length > 0 ? { stockMovements: newStockMovements.map((sm) => sm.id) } : {}),
+        ...(modifiedAccounts.length > 0 ? { accounts: modifiedAccounts.map((a) => a.id) } : {}),
+        ...(modifiedCustomers.length > 0 ? { customers: modifiedCustomers.map((c) => c.id) } : {}),
+      },
+    });
+
+    return updatedSale;
+  };
+
   // MANUAL CUSTOMER INVOICE TRACKING ACTIONS (Independent of POS sales, stock, & cash accounts)
   const generateManualInvoiceNumber = (): string => {
     const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
@@ -4128,6 +4303,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         selectedMessageId,
         setSelectedMessageId,
         addSale,
+        updateSale,
         deleteSale,
         generateManualInvoiceNumber,
         addManualInvoice,

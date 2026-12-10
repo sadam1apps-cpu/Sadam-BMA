@@ -1,19 +1,26 @@
 import React, { useState } from 'react';
 import { useBusiness } from '../../context/BusinessContext';
 import { Sale } from '../../types';
-import { Printer, Download, X, CheckCircle2, AlertCircle, RefreshCw } from 'lucide-react';
+import { Printer, Download, X, CheckCircle2, AlertCircle, RefreshCw, Pencil } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import { renderPdfLogo } from '../../utils/pdfLogo';
 
 interface InvoiceReceiptModalProps {
   sale: Sale | null;
   onClose: () => void;
+  onEditSale?: (sale: Sale) => void;
 }
 
-export const InvoiceReceiptModal: React.FC<InvoiceReceiptModalProps> = ({ sale, onClose }) => {
-  const { profile, currentUser, language, t } = useBusiness();
+export const InvoiceReceiptModal: React.FC<InvoiceReceiptModalProps> = ({
+  sale,
+  onClose,
+  onEditSale,
+}) => {
+  const { profile, currentUser, currentRole, language, t } = useBusiness();
   const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
   const [notice, setNotice] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
+
+  const isStoreOwner = currentRole === 'owner' && (!currentUser || currentUser.role === 'owner');
 
   if (!sale) return null;
 
@@ -462,6 +469,18 @@ export const InvoiceReceiptModal: React.FC<InvoiceReceiptModalProps> = ({ sale, 
             </div>
 
             <div className="flex items-center gap-1.5">
+              {isStoreOwner && onEditSale && (
+                <button
+                  type="button"
+                  onClick={() => onEditSale(sale)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-white hover:bg-indigo-50 hover:text-indigo-700 border border-slate-300 hover:border-indigo-300 rounded-lg shadow-2xs transition-colors cursor-pointer"
+                  title={language === 'pt' ? 'Editar fatura' : 'Edit invoice'}
+                >
+                  <Pencil className="w-3.5 h-3.5 text-indigo-600" />
+                  <span>{language === 'pt' ? 'Editar' : 'Edit'}</span>
+                </button>
+              )}
+
               {/* Print Button */}
               <button
                 type="button"

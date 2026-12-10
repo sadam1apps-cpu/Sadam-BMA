@@ -58,6 +58,7 @@ function BusinessApp() {
 
   // Modal States
   const [isNewSaleOpen, setIsNewSaleOpen] = useState(false);
+  const [editingSale, setEditingSale] = useState<Sale | null>(null);
   const [receiptSaleId, setReceiptSaleId] = useState<string | null>(null);
 
   const [isProductModalOpen, setIsProductModalOpen] = useState(false);
@@ -89,6 +90,20 @@ function BusinessApp() {
     }
   };
 
+  const isStoreOwner = currentRole === 'owner' && (!currentUser || currentUser.role === 'owner');
+
+  const handleOpenNewSaleModal = () => {
+    setEditingSale(null);
+    setIsNewSaleOpen(true);
+  };
+
+  const handleEditSale = (sale: Sale) => {
+    if (!isStoreOwner) return;
+    setReceiptSaleId(null);
+    setEditingSale(sale);
+    setIsNewSaleOpen(true);
+  };
+
   const selectedReceiptSale = sales.find((s) => s.id === receiptSaleId) || null;
 
   // Unauthenticated or Locked Screen state
@@ -104,7 +119,7 @@ function BusinessApp() {
     <div className="h-[100dvh] max-h-[100dvh] bg-slate-100 flex flex-col font-sans text-slate-900 antialiased selection:bg-indigo-500 selection:text-white overflow-hidden">
       {/* Top Header with Store Brand, Role Switcher, Alerts, Quick Sale */}
       <Header
-        onOpenNewSale={() => setIsNewSaleOpen(true)}
+        onOpenNewSale={handleOpenNewSaleModal}
         onOpenNotifications={() => setIsNotificationsOpen(true)}
       />
 
@@ -116,7 +131,7 @@ function BusinessApp() {
         <main className="flex-1 min-h-0 p-2 sm:p-4 lg:p-6 max-w-7xl mx-auto w-full flex flex-col overflow-hidden">
           {activeNavTab === 'dashboard' && (
             <DashboardView
-              onOpenNewSale={() => setIsNewSaleOpen(true)}
+              onOpenNewSale={handleOpenNewSaleModal}
               onOpenNewExpense={() => setIsExpenseModalOpen(true)}
               onOpenNewProduct={() => {
                 setEditingProduct(null);
@@ -129,8 +144,9 @@ function BusinessApp() {
 
           {activeNavTab === 'sales' && (
             <SalesView
-              onOpenNewSale={() => setIsNewSaleOpen(true)}
+              onOpenNewSale={handleOpenNewSaleModal}
               onOpenReceipt={handleOpenReceipt}
+              onEditSale={isStoreOwner ? handleEditSale : undefined}
             />
           )}
 
@@ -258,8 +274,15 @@ function BusinessApp() {
 
       <NewSaleModal
         isOpen={isNewSaleOpen}
-        onClose={() => setIsNewSaleOpen(false)}
+        onClose={() => {
+          setIsNewSaleOpen(false);
+          setEditingSale(null);
+        }}
+        saleToEdit={editingSale}
         onSaleCreated={(sale: Sale) => {
+          setReceiptSaleId(sale.id);
+        }}
+        onSaleUpdated={(sale: Sale) => {
           setReceiptSaleId(sale.id);
         }}
       />
@@ -267,6 +290,7 @@ function BusinessApp() {
       <InvoiceReceiptModal
         sale={selectedReceiptSale}
         onClose={() => setReceiptSaleId(null)}
+        onEditSale={isStoreOwner ? handleEditSale : undefined}
       />
 
       <ProductModal
